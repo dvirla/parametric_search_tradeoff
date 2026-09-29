@@ -229,7 +229,7 @@ class EvaluationService(Eval):
         # Datasets whose own branch already honors `dataset_path or <default>` (and applies the
         # right column rename) must NOT be intercepted by the generic path branch below — let them
         # fall through to their loader so the JSONL schema is handled correctly.
-        _self_path_datasets = {"frames-benchmark", "frames-cues", "musique-natural", "musique-natural2", "facts-open", "medqa-500", "medqa-terse", "hotpotqa-50", "hotpotqa-300", "hotpotqa-500"}
+        _self_path_datasets = {"frames-benchmark", "frames-cues", "musique-natural", "musique-natural2", "facts-open", "medqa-500", "medqa-terse", "hotpotqa-50", "hotpotqa-300", "hotpotqa-500", "hotpotqa-300-verbose"}
         if dataset_path and dataset_name.lower() not in _self_path_datasets:
             path = dataset_path
         elif dataset_name.lower() == "facts-param":
@@ -371,6 +371,16 @@ class EvaluationService(Eval):
             _n = dataset_name.lower().split("-")[1]
             path = dataset_path or f"data/hotpotqa_{_n}.jsonl"
             df = pd.read_json(path, lines=True)
+        elif dataset_name.lower() == "hotpotqa-300-verbose":
+            # Verbose, first-person natural-user rewrite of hotpotqa-300 (built by
+            # scripts/paraphrase_hotpotqa_verbose.py, audited for equivalence / no bridge or
+            # answer leak / no added facts). The "verbose" arm of the HotpotQA terse-vs-verbose
+            # phrasing axis; the original hotpotqa-300 questions are the terse arm, paired by
+            # example_id. Keep all rows (incl. any flagged validation failures) so the pairing
+            # holds; filter on validation_status downstream.
+            path = dataset_path or "data/hotpotqa_300_verbose.jsonl"
+            df = pd.read_json(path, lines=True)
+            df = df.rename(columns={"text": "problem", "answer": "gold answer"})
         elif dataset_name.lower() == "bioasq":
             # rag-datasets/rag-mini-bioasq, question-answer-passages config, test split
             # (4719 rows) -- freely loadable, unlike the official bigbio/bioasq_task_b which

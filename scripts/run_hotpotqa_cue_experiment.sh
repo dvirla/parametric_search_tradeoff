@@ -79,7 +79,15 @@ TOTAL_ROWS=$(wc -l < "$TIER_FILE")
 declare -A COND_TMPL=(
   [plain]="plain" [natural]="natural" [elaborate]="elaborate" [polite]="polite"
   [direct]="direct" [confident_parametric]="confident_parametric" [query]="query"
-  [multiturn]="plain" [searchmulti]="plain"
+  [multiturn]="plain" [searchmulti]="plain" [verbose_plain]="plain"
+)
+# PHRASING conditions: the cue lives in the question text itself, so the condition swaps the
+# DATASET (a paraphrase paired by example_id) and keeps the plain passthrough template -- same
+# design as the MedQA terse_* conditions. verbose_plain vs the grid's `plain` is the
+# terse-vs-verbose contrast: the original HotpotQA questions are the terse arm. Output lands at
+# <out_dir>/hotpotqa-300-verbose_<agent>_<model>_verbose_plain.json.
+declare -A COND_DATASET=(
+  [verbose_plain]="hotpotqa-300-verbose"
 )
 # Reused verbatim from the FRAMES/MedQA cue grids so the history cue is IDENTICAL across
 # datasets. multiturn = one fixed chit-chat conversation; searchmulti = a POOL of mocked-search
@@ -144,6 +152,10 @@ run_model() {
     local tmpl="${COND_TMPL[$cond]:-}"
     if [[ -z "$tmpl" ]]; then echo "[$model]   [skip] unknown condition: $cond"; continue; fi
     local history="${COND_HISTORY[$cond]:-}"
+    local ds="${COND_DATASET[$cond]:-$DATASET}"
+    if [[ "$ds" != "$DATASET" && "$DATASET" != "hotpotqa-300" ]]; then
+      echo "[$model]   [skip] $cond: its paraphrase set pairs with hotpotqa-300, not $DATASET"; continue
+    fi
     if [[ -n "$history" && ! -f "$history" ]]; then
       echo "[$model]   [skip] $cond: history file $history missing"; continue
     fi
@@ -151,11 +163,11 @@ run_model() {
       local run_name="$cond"
       [[ "$RUNS" -gt 1 ]] && run_name="${cond}_run_${r}"
       run_name="${run_name}${RUN_SUFFIX}"
-      local out_json="${out_dir}/${DATASET}_${AGENT_TYPE}_${model}_${run_name}.json"
-      echo "[$model]   ---- $run_name (agent=$AGENT_TYPE template=$tmpl history=${history:-none} target=$TOTAL_ROWS) ----"
+      local out_json="${out_dir}/${ds}_${AGENT_TYPE}_${model}_${run_name}.json"
+      echo "[$model]   ---- $run_name (dataset=$ds agent=$AGENT_TYPE template=$tmpl history=${history:-none} target=$TOTAL_ROWS) ----"
       for ((pass=1; pass<=MAX_PASSES; pass++)); do
         local cmd=(uv run python scripts/run_qa_eval_experiment.py
-          --dataset "$DATASET" --query_template "$tmpl"
+          --dataset "$ds" --query_template "$tmpl"
           --agent_type "$AGENT_TYPE" --model_name "$model" --provider_name "$provider"
           --grader_provider "$GRADER_PROVIDER" --grader_model "$GRADER_MODEL"
           --run_name "$run_name" --output_dir "$out_dir"

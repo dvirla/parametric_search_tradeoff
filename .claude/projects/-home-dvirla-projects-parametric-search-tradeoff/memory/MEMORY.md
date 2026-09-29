@@ -23,3 +23,5 @@
 - [HotpotQA mechanism run](project_hotpotqa_mechanism_run.md) — 50/54 level-shift-only; needs only the cue-free probe; paper's 50-of-62 / all-60 numbers are stale
 - [gemma SFT could not answer without a tool](project_gemma_sft_gguf_eog_defect.md) — root cause was NOT packaging (3 fixes failed) nor missing no-search examples (17-19% of every arm was zero-search): training stripped the tool schema, so the cue-free prior was search. FIXED in the resolved arm.
 - [FRAMES cue-robustness SFT](project_frames_cue_robustness_sft.md) — gpt-oss + gemma-4 arms; the RESOLVED gemma-4 arm (`gemma4-frames-resolved-q4km`) gets cue-robust search AND keeps parametric answering. Authoritative write-up: docs/resolved_sft_handoff.md; regenerate numbers with scripts/analyze_resolved_sft.py.
+- [HotpotQA verbose_plain](project_hotpotqa_verbose_plain.md) — terse-vs-verbose axis: audited verbose paraphrase set + 11-model verbose_plain launch 2026-09-28 (9 Athena + 2 Gemini local); rtx6k partition pitfall
+- [Run evals on remotes](feedback_run_evals_on_remotes.md) — never launch eval runs locally, even Gemini/API-only; Athena GPU-free job = --qos=4h_0g --gres=none --mem=16G

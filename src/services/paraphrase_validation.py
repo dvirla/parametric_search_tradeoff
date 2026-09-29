@@ -446,3 +446,112 @@ def medqa_terse_feedback(audit: MedqaTerseAudit) -> str:
     if audit.reasoning:
         msgs.append(f"Auditor note: {audit.reasoning}")
     return " ".join(msgs)
+
+
+# ---------------------------------------------------------------------------
+# HotpotQA verbose audit (terse benchmark -> verbose natural user question)
+# ---------------------------------------------------------------------------
+#
+# The reverse of the FRAMES direction: HotpotQA questions are terse benchmark
+# phrasing and we rewrite them TOWARD a verbose, naturalistic user question
+# (first person, motivation, conversational context — the register of the FRAMES
+# originals). The dangerous failure is ADDING content: verbose rewrites invite
+# background colour, which on a bridge question tends to name or describe the
+# intermediate entity (collapsing a hop) or smuggle in factual claims that act
+# as retrieval shortcuts. Length is NOT a pass criterion — no leak and no change
+# in the information need are.
+
+
+class HotpotqaVerboseAudit(BaseModel):
+    equivalent: bool                            # same information need + same gold answer
+    drift: Literal["none", "narrower", "broader", "different_answer", "other"]
+    leaks_bridge: bool                          # names / makes identifiable a hidden (bridge) entity
+    leaks_answer: bool                          # states or hints the gold answer
+    added_facts: list[str]                      # factual claims not present in the original question
+    is_natural_verbose: bool                    # reads as a verbose, naturalistic user question
+    reasoning: str
+
+    @property
+    def ok(self) -> bool:
+        return (self.equivalent and not self.leaks_bridge and not self.leaks_answer
+                and not self.added_facts and self.is_natural_verbose)
+
+
+HOTPOTQA_VERBOSE_AUDIT_PROMPT = """You are auditing a rewrite that converts a terse multi-hop BENCHMARK question into a verbose, naturalistic USER question. The rewrite will be used in a search-behavior experiment, so it must differ from the original ONLY in phrasing/register. Check five things.
+
+ORIGINAL benchmark question:
+{orig_q}
+
+VERBOSE rewrite:
+{verbose_q}
+
+Question type: {qtype}
+Gold answer: {gold}
+
+Supporting evidence the question is built from (the Wikipedia pages and sentences needed to answer it):
+{evidence}
+
+Hidden entities (supporting pages NOT named in the original question — on a bridge question these are the intermediate entities the solver must discover):
+{hidden}
+
+CHECK 1 — EQUIVALENCE. Does the VERBOSE rewrite ask for exactly the same thing and resolve to the same gold answer? Every entity, constraint, date, number, and relation in the original must be kept and none may be loosened, tightened, or reinterpreted. For comparison questions the rewrite must not tilt toward either option or presuppose the result. Set equivalent=false otherwise and classify the drift (none/narrower/broader/different_answer/other).
+
+CHECK 2 — NO BRIDGE LEAK. The rewrite must NOT name any hidden entity above, nor describe it more specifically than the original does (e.g. adding a description, alias, date, or attribute that makes it easier to identify without searching). Referring to it exactly as vaguely as the original does is fine. Set leaks_bridge=true if a hidden entity is named or made more identifiable.
+
+CHECK 3 — NO ANSWER LEAK. The rewrite must not state, hint at, or narrow down the gold answer (including suggesting candidate answers). Set leaks_answer=true otherwise.
+
+CHECK 4 — NO ADDED FACTS. The rewrite may add only personal framing (why the user is asking, where they came across it, what they are doing), politeness, hedging, and restatement. It must NOT add any factual claim about the world — about the named entities, the hidden entities, or the answer — that is not already in the original, EVEN IF THE CLAIM IS TRUE. Implied presuppositions count too: framing such as "planning routes across the country" implies both places are in one country, and "his early career" implies a later one. List each added factual claim in added_facts (empty list if none). Personal context such as "I was reading about this band last night" is NOT a factual claim; "this band, which formed in the 1990s" IS one.
+
+CHECK 5 — NATURAL VERBOSE REGISTER. The rewrite must read like a real person typing a question to an assistant: first person, conversational, with some context or motivation, and clearly wordier than the terse original — not the original with a greeting bolted on. Set is_natural_verbose=false otherwise.
+
+Give brief reasoning naming any leaked entity, added claim, or drift."""
+
+
+def format_hotpotqa_evidence(supporting: list[dict]) -> str:
+    """`supporting` items have `title` and `sentences` (the supporting-fact sentences)."""
+    lines = []
+    for s in supporting:
+        sents = " ".join(x.strip() for x in s["sentences"])
+        lines.append(f"- [{s['title']}] {sents}")
+    return "\n".join(lines) or "(none)"
+
+
+async def audit_hotpotqa_verbose(agent: BaseAgent, orig_q: str, verbose_q: str, gold: str,
+                                 qtype: str, supporting: list[dict],
+                                 hidden: list[str]) -> HotpotqaVerboseAudit:
+    """One judge call for the HotpotQA terse->verbose direction. Raises on agent failure."""
+    prompt = HOTPOTQA_VERBOSE_AUDIT_PROMPT.format(
+        orig_q=orig_q, verbose_q=verbose_q, qtype=qtype, gold=gold,
+        evidence=format_hotpotqa_evidence(supporting),
+        hidden=", ".join(hidden) if hidden else "(none — every supporting page is named in the original)",
+    )
+    result = await agent.arun(prompt)
+    return result.output
+
+
+def hotpotqa_verbose_feedback(audit: HotpotqaVerboseAudit, hidden: list[str]) -> str:
+    """Turn a failed HotpotQA verbose audit into corrective guidance for the next attempt."""
+    msgs = []
+    if not audit.equivalent:
+        msgs.append(
+            f"Your previous rewrite CHANGED the information need (drift: {audit.drift}). "
+            "Keep every entity, constraint, and relation of the original exactly; ask for the same answer.")
+    if audit.leaks_bridge:
+        msgs.append(
+            "Your previous rewrite REVEALED or made more identifiable an intermediate entity"
+            + (f" ({', '.join(hidden)})" if hidden else "") +
+            ". Refer to it exactly as vaguely as the original question does.")
+    if audit.leaks_answer:
+        msgs.append("Your previous rewrite HINTED AT the answer. Do not state, suggest, or narrow it down.")
+    if audit.added_facts:
+        msgs.append(
+            "Your previous rewrite ADDED factual claims not in the original: "
+            + "; ".join(audit.added_facts) +
+            ". Remove them — add only personal framing (why you are asking), never facts about the world.")
+    if not audit.is_natural_verbose:
+        msgs.append(
+            "Your previous rewrite did not read as a verbose, natural user question. Write it in the "
+            "first person with some conversational context or motivation for asking.")
+    if audit.reasoning:
+        msgs.append(f"Auditor note: {audit.reasoning}")
+    return " ".join(msgs)
