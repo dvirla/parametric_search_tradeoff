@@ -37,6 +37,15 @@ MODEL_LABEL = {
 }
 MIN_N = 30  # below this, still compute but flag as low-n in the table
 
+import sys
+# --grader judge: "regex" column holds the Llama-3.1-70B judge verdict (judge_grades.py) instead of EM;
+# rows whose judge reply could not be parsed are dropped. Outputs get a _judge suffix.
+JUDGE = "--grader" in sys.argv and sys.argv[sys.argv.index("--grader") + 1] == "judge"
+SUF = "_judge" if JUDGE else ""
+if JUDGE:
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    from judge_grades import judge_correct
+
 _spec = importlib.util.spec_from_file_location("regrade_regex", os.path.join(ROOT, "scripts/regrade_regex.py"))
 _RG = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_RG)
@@ -65,11 +74,17 @@ def load_source(grid_dir):
     for path, slug, cond in _RG.find_grid_files(grid_dir, "frames"):
         if slug not in MODELS:
             continue
+        if JUDGE and cond not in USED_CONDS:  # paper-unused phrasing variants were never judged
+            continue
         for r in _RG.load_rows(path):
             g = _RG.grade_row(r)
+            if JUDGE:
+                jc = judge_correct(path, r.get("example_id"))
+                if jc is None:
+                    continue
             rows.append({
                 "model": slug, "condition": cond, "example_id": g["example_id"],
-                "regex": int(bool(g["regex_strict"])),
+                "regex": int(jc) if JUDGE else int(bool(g["regex_strict"])),
                 "search_calls": r.get("sampler_search_calls", 0) or 0,
             })
     df = pd.DataFrame(rows)
@@ -85,6 +100,8 @@ def load_source(grid_dir):
     return df
 
 
+USED_CONDS = {"verbose_polite", "terse_plain", "verbose_natural", "verbose_elaborate", "verbose_query",
+              "verbose_direct", "verbose_multiturn", "verbose_searchmulti", "verbose_plain"}
 LOCAL = load_source(os.path.join(ROOT, "results/frames_cues_full"))
 BRAVE = load_source(os.path.join(ROOT, "results/frames_cues_full_brave"))
 SOURCES = {"local": LOCAL, "brave": BRAVE}
@@ -218,8 +235,8 @@ for m in MODELS:
     rows.append(row)
 
 table = pd.DataFrame(rows)
-table.to_csv(os.path.join(OUT, "compare_table.csv"), index=False)
-print(f"Wrote {os.path.join(OUT, 'compare_table.csv')}")
+table.to_csv(os.path.join(OUT, "compare_table" + SUF + ".csv"), index=False)
+print(f"Wrote {os.path.join(OUT, 'compare_table' + SUF + '.csv')}")
 print(table.to_string(index=False))
 
 # ---------------------------------------------------------------------------
@@ -276,9 +293,9 @@ def grouped_bars(value_col, p_col, ylabel, title, fname, pct_fmt="{:+.0f}"):
 
 grouped_bars("delta_acc_pp", "delta_acc_p", "Δ regex acc vs PLAIN (pp)",
              "FRAMES cue effect on accuracy: Local index vs Brave (McNemar vs PLAIN, * p<.05)",
-             "compare_accuracy.png")
+             "compare_accuracy" + SUF + ".png")
 grouped_bars("delta_search_pct", "delta_search_p", "Δ search calls vs PLAIN (%)",
              "FRAMES cue effect on search volume: Local index vs Brave (Wilcoxon vs PLAIN, * p<.05)",
-             "compare_search.png")
+             "compare_search" + SUF + ".png")
 
 print(f"\nSaved comparison outputs to {OUT}")

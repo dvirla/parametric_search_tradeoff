@@ -13,10 +13,12 @@ Reports, per (dataset, model):
 
 Usage:
     uv run python scripts/analyze_no_search_accuracy_llm.py
+    uv run python scripts/analyze_no_search_accuracy_llm.py --grader judge  # -> no_search_accuracy_judge.csv
 """
 import csv
 import json
 import os
+import sys
 
 import numpy as np
 
@@ -45,10 +47,17 @@ def load_llm_grades(ds, model, n):
 
 
 def main():
+    judge = "--grader" in sys.argv and sys.argv[sys.argv.index("--grader") + 1] == "judge"
+    if judge:  # Llama judge on BOTH sides; MedQA plain = latest (corrected-docstring) run
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        from judge_grades import no_search_plain_judge, judge_file, LATEST_PLAIN
     rows = []
     for ds, plain_fmt in DATASETS.items():
+        if judge:
+            plain_fmt = LATEST_PLAIN[ds]
         for model in MODELS:
-            run_correct = {n: load_llm_grades(ds, model, n) for n in range(1, 6)}
+            run_correct = ({n: no_search_plain_judge(ds, model, MODEL_TAGS[model], n) for n in range(1, 6)} if judge
+                           else {n: load_llm_grades(ds, model, n) for n in range(1, 6)})
             ids = sorted(set.intersection(*(set(d) for d in run_correct.values())), key=str)
             mat = np.array([[run_correct[n][e] for n in range(1, 6)] for e in ids])
             per_run_acc = mat.mean(axis=0)
@@ -57,8 +66,11 @@ def main():
             mean_per_run = float(per_run_acc.mean())
 
             plain_path = os.path.join(REPO, plain_fmt.format(model=model, tag=MODEL_TAGS[model]))
-            plain = json.load(open(plain_path))
-            plain_correct_map = {r["example_id"]: bool(r["sampler_correct"]) for r in plain}
+            if judge:
+                plain_correct_map = {e: c for e, c in judge_file(plain_path).items() if c is not None}
+            else:
+                plain = json.load(open(plain_path))
+                plain_correct_map = {r["example_id"]: bool(r["sampler_correct"]) for r in plain}
             plain_ids = [e for e in ids if e in plain_correct_map]
             plain_acc = float(np.mean([plain_correct_map[e] for e in plain_ids]))
 
@@ -71,10 +83,10 @@ def main():
                 majority_at_5=round(float(majority_correct), 4),
                 plain_search_acc=round(plain_acc, 4),
                 search_adds=round(plain_acc - mean_per_run, 4),
-                grading="llm_judge",
+                grading="llama_judge" if judge else "llm_judge",
             ))
 
-    out_path = os.path.join(OUT_DIR, "no_search_accuracy_llm.csv")
+    out_path = os.path.join(OUT_DIR, "no_search_accuracy_judge.csv" if judge else "no_search_accuracy_llm.csv")
     with open(out_path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()

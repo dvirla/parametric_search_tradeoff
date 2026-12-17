@@ -11,6 +11,7 @@ Usage:
 import csv
 import json
 import os
+import sys
 
 import numpy as np
 
@@ -32,13 +33,23 @@ def load_llm_grades(model, n):
 
 
 def main():
+    judge = "--grader" in sys.argv and sys.argv[sys.argv.index("--grader") + 1] == "judge"
+    if judge:  # Llama judge on both sides; plain = latest (corrected-docstring) MedQA run
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        from judge_grades import no_search_plain_judge, judge_file
     rows = []
     for model, tag in MODELS:
-        plain_path = os.path.join(REPO, "results", "medqa_grid", model,
+        plain_path = os.path.join(REPO, "results", "medqa_toolfix" if judge else "medqa_grid", model,
                                    f"medqa-500_baseline_{tag}_orig_plain.json")
         plain = json.load(open(plain_path))
-        plain_map = {r["example_id"]: (r["sampler_search_calls"], bool(r["sampler_correct"])) for r in plain}
-        run_correct = {n: load_llm_grades(model, n) for n in range(1, 6)}
+        if judge:
+            jc = judge_file(plain_path)
+            plain_map = {r["example_id"]: (r["sampler_search_calls"], bool(jc[r["example_id"]]))
+                         for r in plain if jc.get(r["example_id"]) is not None}
+            run_correct = {n: no_search_plain_judge("medqa", model, tag, n) for n in range(1, 6)}
+        else:
+            plain_map = {r["example_id"]: (r["sampler_search_calls"], bool(r["sampler_correct"])) for r in plain}
+            run_correct = {n: load_llm_grades(model, n) for n in range(1, 6)}
         ids = sorted(set.intersection(*(set(d) for d in run_correct.values())) & set(plain_map), key=str)
         ns_acc = {e: np.mean([run_correct[n][e] for n in range(1, 6)]) for e in ids}
 
@@ -55,7 +66,7 @@ def main():
                               no_search_acc=round(nsacc, 4), plain_acc=round(plain_acc, 4),
                               delta=round(plain_acc - nsacc, 4)))
 
-    out_path = os.path.join(OUT_DIR, "medqa_search_conditional.csv")
+    out_path = os.path.join(OUT_DIR, "medqa_search_conditional" + ("_judge" if judge else "") + ".csv")
     with open(out_path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()

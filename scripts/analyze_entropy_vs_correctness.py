@@ -11,6 +11,7 @@ cited in the paper (accuracy_revision.md).
 
 Usage:
     uv run python scripts/analyze_entropy_vs_correctness.py
+    uv run python scripts/analyze_entropy_vs_correctness.py --grader judge   # Llama judge everywhere
 """
 import csv
 import glob
@@ -28,7 +29,7 @@ OUT_DIR = os.path.join(REPO, "results", "entropy_vs_correctness")
 os.makedirs(OUT_DIR, exist_ok=True)
 
 from analyze_necessity_vs_template_search_5run import DATASETS, TAGS, load_one  # noqa: E402
-from regrade_regex import heuristic_match, normalize  # noqa: E402
+from regrade_regex import heuristic_match, answer_match, normalize  # noqa: E402
 from src.services.common import normalize_response  # noqa: E402
 
 MODELS = ["gemma4_31b", "gpt-oss_120b", "gpt-oss_20b", "nemotron-3-nano_30b",
@@ -46,6 +47,11 @@ MODELS = ["gemma4_31b", "gpt-oss_120b", "gpt-oss_20b", "nemotron-3-nano_30b",
 # other five models only), but its raw 5-run no_search rollouts are on disk for all three
 # datasets, so it is graded by EM. Read it in the rho_em column, which every row now carries.
 REGEX_FALLBACK_MODELS = {"qwen3.5_122b"}
+# Exception: qwen3.5_122b's MedQA no-search runs were judged separately with gpt-oss:120b (same
+# MEDQA_GRADER_TEMPLATE, Athena job 302096; 2,498/2,500 verdicts). A different judge than the
+# other five models' gemini-3-flash-preview, so its rows are tagged llm_judge_gptoss120b.
+ALT_JUDGE = {("medqa", "qwen3.5_122b"): ("llm_judge_gptoss120b",
+                                          os.path.join(REPO, "results", "no_search_llm_grades_gptoss120b"))}
 
 # HotpotQA is added here as a LOCAL extension of the shared DATASETS rather than by editing
 # analyze_necessity_vs_template_search_5run.py, whose own output would otherwise change.
@@ -74,8 +80,8 @@ _PREFIX = {"frames": "frames-cues", "medqa": "medqa-500", "hotpotqa": "hotpotqa-
 _PLAIN_INFIX = {"hotpotqa": "_plain"}
 
 
-def load_llm_grades(ds, model, n):
-    path = os.path.join(GRADES_DIR, f"{ds}_{model}_run{n}.jsonl")
+def load_llm_grades(ds, model, n, grades_dir=GRADES_DIR):
+    path = os.path.join(grades_dir, f"{ds}_{model}_run{n}.jsonl")
     out = {}
     with open(path) as f:
         for line in f:
@@ -97,16 +103,34 @@ def load_regex_grades(ds, model, tag, n):
     for row in data:
         gold = row.get("correct_answer") or ""
         response = normalize_response(row.get("sampler_response") or "")
-        out[row["example_id"]] = heuristic_match(gold, response)
+        # HotpotQA: yes/no golds graded by their first yes/no token, not by substring.
+        out[row["example_id"]] = (answer_match if ds == "hotpotqa" else heuristic_match)(gold, response)
     return out
 
 
+GRADER = "default"   # --grader judge: every dataset/model graded by the Llama-3.1-70B judge
+
+
 def main():
+    global GRADER
+    if "--grader" in sys.argv:
+        GRADER = sys.argv[sys.argv.index("--grader") + 1]
+    if GRADER == "judge":
+        from judge_grades import no_search_plain_judge
     rows = []
     for ds, cfg in DATASETS.items():
         for model in MODELS:
             entropy = load_one(os.path.join(cfg["entropy_dir"], model), cfg["entropy_glob"].format(tag=TAGS[model]))
-            if ds in REGEX_ONLY_DATASETS or model in REGEX_FALLBACK_MODELS:
+            if GRADER == "judge":
+                grading = "llama_judge"
+                # per_row.csv ids are strings; FRAMES entropy files key by int -> map onto entropy's keys
+                key_of = {str(k): k for k in entropy}
+                run_correct = {n: {key_of.get(e, e): c for e, c in no_search_plain_judge(ds, model, TAGS[model], n).items()}
+                               for n in range(1, 6)}
+            elif (ds, model) in ALT_JUDGE:
+                grading, alt_dir = ALT_JUDGE[(ds, model)]
+                run_correct = {n: load_llm_grades(ds, model, n, alt_dir) for n in range(1, 6)}
+            elif ds in REGEX_ONLY_DATASETS or model in REGEX_FALLBACK_MODELS:
                 grading = "regex_em"
                 run_correct = {n: load_regex_grades(ds, model, TAGS[model], n) for n in range(1, 6)}
             else:
@@ -148,7 +172,7 @@ def main():
                 acc_em_at_entropy_gt0=round(float(frac_em[~zero_mask].mean()), 4) if frac_em is not None else "",
             ))
 
-    out_path = os.path.join(OUT_DIR, "entropy_vs_correctness.csv")
+    out_path = os.path.join(OUT_DIR, "entropy_vs_correctness" + ("_judge" if GRADER == "judge" else "") + ".csv")
     with open(out_path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()

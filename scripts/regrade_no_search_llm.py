@@ -48,7 +48,7 @@ GRADER_PROVIDER = os.environ.get("GRADER_PROVIDER", "Google")
 # and "_run_{n}" matches 5-6 files instead of just the plain baseline -- pin the tag explicitly.
 TAGS = {"gemma4_31b": "gemma4:31b", "gpt-oss_120b": "gpt-oss:120b",
         "gpt-oss_20b": "gpt-oss:20b", "nemotron-3-nano_30b": "nemotron-3-nano:30b",
-        "nemotron-cascade-2_30b": "nemotron-cascade-2:30b"}
+        "nemotron-cascade-2_30b": "nemotron-cascade-2:30b", "qwen3.5_122b": "qwen3.5:122b"}
 
 DATASETS = {
     "frames": dict(dir="results/frames_parametric", glob="frames-cues_no_search_{tag}_run_{n}.json"),
@@ -67,6 +67,7 @@ def load_medqa_options():
 
 
 def cache_path(ds, model, n):
+    # OUT_DIR may be overridden by --out-dir (e.g. a separate dir per judge model).
     return os.path.join(OUT_DIR, f"{ds}_{model}_run{n}.jsonl")
 
 
@@ -98,7 +99,13 @@ async def grade_one(grader, question, correct_answer, response, options_block, s
                 resp = await grader.acall(messages)
                 text = resp.response_text.output
                 m = re.search(r"correct:\s*(yes|no)", text, re.IGNORECASE)
-                return m.group(1).lower() == "yes" if m else False
+                if m:
+                    return m.group(1).lower() == "yes"
+                # No parsable verdict: retry, and in the end return None (left ungraded and
+                # uncached) instead of silently counting the response as incorrect.
+                if attempt == retries - 1:
+                    print("    ! no parsable 'correct: yes/no' verdict; leaving ungraded")
+                    return None
             except Exception as e:
                 if attempt == retries - 1:
                     print(f"    ! grading failed after {retries} attempts: {e}")
@@ -147,7 +154,7 @@ async def main_async(args):
     total_pending = 0
     for ds in datasets:
         cfg = DATASETS[ds]
-        for model in MODELS:
+        for model in (args.models.split(",") if args.models else MODELS):
             for n in range(1, 6):
                 files = glob.glob(os.path.join(REPO, cfg["dir"], model, cfg["glob"].format(tag=TAGS[model], n=n)))
                 if len(files) != 1:
@@ -164,7 +171,16 @@ def main():
     ap.add_argument("--concurrency", type=int, default=20)
     ap.add_argument("--dataset", choices=list(DATASETS), default=None)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--models", default=None, help="comma-separated model dirs (default: MODELS)")
+    ap.add_argument("--out-dir", default=None,
+                    help="cache dir (default results/no_search_llm_grades); use a separate dir "
+                         "per judge model so different judges' grades never mix")
     args = ap.parse_args()
+    if args.out_dir:
+        global OUT_DIR
+        OUT_DIR = args.out_dir if os.path.isabs(args.out_dir) else os.path.join(REPO, args.out_dir)
+        os.makedirs(OUT_DIR, exist_ok=True)
+    print(f"Cache dir: {OUT_DIR}")
     print(f"Grader: {GRADER_MODEL} via {GRADER_PROVIDER}, concurrency={args.concurrency}")
     asyncio.run(main_async(args))
 
