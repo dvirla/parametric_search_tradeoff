@@ -57,7 +57,7 @@ srun apptainer exec --nv \
        OLLAMA_NUM_PARALLEL=$OLLAMA_PARALLEL ollama serve > /workspace/results/athena_confparam_ollama_\${SLURM_JOB_ID}.log 2>&1 &
        for i in \$(seq 1 90); do curl -s 127.0.0.1:\$PORT/api/version >/dev/null 2>&1 && break; sleep 2; done
        echo \"ollama on port \$PORT\"
-       echo '=== ensuring model is pulled ==='; ollama pull '$MODEL'
+       echo '=== ensuring model is available ==='; ollama show '$MODEL' >/dev/null 2>&1 || ollama pull '$MODEL'  # never re-pull a present tag: upstream may have repackaged it
        echo '=== models ==='; ollama list
        CONDITIONS='$CONDITION' VERBOSE_FILE=orig_phrasing_full.jsonl $GRID_ENV \
          bash scripts/run_frames_grid_experiment.sh '$MODEL'
