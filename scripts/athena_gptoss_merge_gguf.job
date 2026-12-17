@@ -26,6 +26,8 @@ srun apptainer exec --nv \
      /home/dvirla/agents_container.sqsh \
      /bin/bash -c "
        export PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
+       # Apptainer 1.4.5 sources only zz-athena-env.sh, which never adds the --nv driver dir: without this nvidia-smi/ollama/torch see no GPU
+       export LD_LIBRARY_PATH=/.singularity.d/libs\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}
        export OLLAMA_MODELS=/work/ollama/models
        export UV_CACHE_DIR=/workspace/.uv_cache
        export HF_HOME=/workspace/.hf_cache

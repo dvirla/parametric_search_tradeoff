@@ -26,6 +26,7 @@ srun apptainer exec --nv \
      /home/dvirla/agents_container.sqsh \
      /bin/bash -c '
        export PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
+       export LD_LIBRARY_PATH=/.singularity.d/libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}   # gotcha 8
        export OLLAMA_MODELS=/work/ollama/models
        cd /workspace
        OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NUM_PARALLEL=6 \
@@ -72,6 +73,20 @@ Submit with `sbatch the_job.job`. A live copy is on Athena at
 
 7. **The container's ollama is 0.18.2 and cannot be upgraded in place** (read-only squashfs, no
    sudo). Newer ollama trees live on the group share instead — see the next section.
+
+8. **Since the Apptainer 1.4.5 upgrade on the compute nodes (seen 2026-11-08), `--nv` alone gives NO
+   GPU.** The driver libs are still bound into `/.singularity.d/libs`, but the only env script the
+   container now sources is Athena's `zz-athena-env.sh` (`/etc/apptainer/athena-container-env.sh`),
+   which only appends Slurm/PMIx dirs to `LD_LIBRARY_PATH`. Nothing adds `/.singularity.d/libs`, so
+   `nvidia-smi` fails with `couldn't find libnvidia-ml.so`, ollama logs `inference compute ...
+   library=cpu` / `offloaded 0/37 layers to GPU`, and every request times out at 10 min. The host is
+   fine (`nvidia-smi` works outside the container). Fix, right after the `export PATH` line:
+   `export LD_LIBRARY_PATH=/.singularity.d/libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}` (escape the `$`
+   as `\$` inside a double-quoted `bash -c "…"`). All `scripts/athena_*.job` templates carry it.
+   Verified on n317/n318: ollama 0.32.5 then reports `library=CUDA` and offloads 37/37 layers of
+   gpt-oss:120b. The same upgrade set **`mount home = no`**: `/home/dvirla` inside the container is
+   read-only, so `ollama serve` dies creating `~/.ollama` -- start it with `HOME=/work ollama serve`.
+   Login node is still on Apptainer 1.3.6, so this does not reproduce there.
 
 ## Upgrading ollama without sudo (required for gemma4:31b + tools)
 

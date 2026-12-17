@@ -33,6 +33,13 @@ with `--no-sync`.
 - Use **apptainer**, NOT pyxis — `srun --container-image=…sqsh` fails (`unrecognized option`), even
   though `example.job` lists it. Form: `srun apptainer exec --nv --bind $REPO:/workspace --bind
   ~/work:/work agents_container.sqsh /bin/bash -c '…'`.
+- **GPU needs `export LD_LIBRARY_PATH=/.singularity.d/libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}`
+  right after the PATH export (since the Apptainer 1.4.5 upgrade, seen 2026-11-08).** `--nv` still
+  binds the driver libs there, but the container now sources only Athena's `zz-athena-env.sh`, which
+  never adds that dir -> `nvidia-smi` "couldn't find libnvidia-ml.so", ollama `library=cpu`,
+  `offloaded 0/N layers`, 10-min request timeouts. Looks like a bad node but is fleet-wide (n315,
+  n317 both). Also `mount home = no` now: start ollama with `HOME=/work`. All `scripts/athena_*.job`
+  carry the fix; see docs/athena_container_eval.md gotcha 8.
 - **`export PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin` as the FIRST line
   inside** the container — its internal PATH is empty (else `bash/ollama/curl` not found).
   apptainer's `--env PATH=` does NOT stick (srun overrides it); call `/bin/bash` by absolute path.
