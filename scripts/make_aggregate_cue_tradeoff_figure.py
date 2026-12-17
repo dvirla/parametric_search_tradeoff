@@ -40,6 +40,7 @@ FRAMES/MedQA stars in the paper figures. E.g.:
       --datasets HotpotQA --output-dir results/hotpotqa_cue_briefing
 """
 import os
+import sys
 import argparse
 import importlib.util
 import numpy as np
@@ -55,6 +56,24 @@ ap.add_argument("--exclude-models", default="", help="comma-separated model slug
 ap.add_argument("--datasets", default="FRAMES,MedQA",
                 help="comma-separated datasets to render panels for: FRAMES, MedQA, HotpotQA. "
                      "Each invocation is its own BH-FDR family -- see module docstring.")
+ap.add_argument("--width", type=float, default=None,
+                help="authored figure width in INCHES. Must equal the width this figure is "
+                     "\\includegraphics'd at, or its fonts get rescaled in print. "
+                     "Default \\textwidth (6.0in); pass 5.1 for a 0.85\\textwidth slot.")
+ap.add_argument("--grader", choices=["default", "judge"], default="default",
+                help="default: the paper's graders (EM on FRAMES/HotpotQA, Gemini judge / EM split on "
+                     "MedQA) and the paper's MedQA runs. judge: Llama-3.1-70B SimpleQA-style judge "
+                     "(results/judge_llama31_70b/per_row.csv, scripts/judge_merge.py) on all three "
+                     "datasets, MedQA as ONE 11-model panel on the most recent runs (corrected search "
+                     "docstring for the 9 open models), search and accuracy from the same rows.")
+ap.add_argument("--row-figure", default=None,
+                help="render ONLY a one-row figure: every --datasets panel side by side (shared y per "
+                     "metric row), top row = search depth, bottom = accuracy; saved as <name>.pdf/.png. "
+                     "Stars stay BH-FDR corrected within each dataset, so they match the per-dataset figures.")
+ap.add_argument("--estimator-report", action="store_true",
+                help="print ONLY the mean-vs-median disagreement table over the total-search-call bars "
+                     "(all loaded datasets x all framings, rerun excluded): sign flip or |gap| > 10pp "
+                     "of relative search change. Source of the paper's estimator-robustness appendix table.")
 ap.add_argument("--output-dir", default=None,
                 help="where the figures/tables land (default results/cue_briefing)")
 args = ap.parse_args()
@@ -62,6 +81,9 @@ EXCLUDE = [m.strip() for m in args.exclude_models.split(",") if m.strip()]
 
 ROOT = "/home/dvirla/projects/parametric_search_tradeoff"
 OUT = args.output_dir or os.path.join(ROOT, "results", "cue_briefing")
+sys.path.insert(0, os.path.join(ROOT, "src"))
+import cue_names as cn   # canonical labels/order/groups/colours -- see src/cue_names.py
+FIG_W = args.width or cn.FULL_WIDTH
 if not os.path.isabs(OUT):
     OUT = os.path.join(ROOT, OUT)
 os.makedirs(OUT, exist_ok=True)
@@ -125,7 +147,13 @@ def load_tokens(path):
     d = pd.read_csv(path)
     d["cue"] = d["condition"].map(base_cue)
     d["phrasing"] = d["dataset"]
+    # The joined_tokens CSVs are written by analyze_thinking_tokens.py, which has applied this
+    # same offset at build time since b64da58 (2026-08-02) -- so subtract here ONLY where a
+    # (model, phrasing, cue) cell still carries the pre-fix signature (every row >= offset),
+    # mirroring grade_hotpotqa_regex.file_is_legacy. Unconditional subtraction double-counted it.
     offset = d["cue"].map(MOCK_HISTORY_OFFSET).fillna(0)
+    cell_min = d.groupby(["model", "phrasing", "cue"])["search_calls"].transform("min")
+    offset = offset.where(cell_min >= offset, 0)
     d["search_calls"] = (d["search_calls"] - offset).clip(lower=0)
     return d[["model", "phrasing", "cue", "example_id", "search_calls"]]
 
@@ -150,10 +178,10 @@ def load_tokens(path):
 # is not) -- do NOT re-apply MOCK_HISTORY_OFFSET on top of it.
 HOTPOTQA_PER_ROW = os.path.join(ROOT, "results/hotpotqa_cue_grid_regex/per_row.csv")
 
-# The HotpotQA grid has a single phrasing (the dataset's own question text); it
-# was never re-run under the FRAMES/MedQA "terse" rewrite. `orig` is a
-# placeholder so the shared (phrasing, cue) plumbing works unchanged; the TERSE
-# bar consequently has no data and renders as an empty slot on this panel.
+# The HotpotQA grid's own question text is already terse benchmark phrasing, so
+# `orig` is its baseline phrasing. Its question-text slot holds the VERBOSE rewrite
+# (run_name `verbose_plain`, phrasing cn.VERBOSE_REWRITE) -- the opposite direction
+# from FRAMES/MedQA's terse rewrite, measured the same way: vs the dataset's own plain.
 HOTPOTQA_PHRASING = "orig"
 
 # The FRAMES cue-robustness SFT checkpoint is present in results/hotpotqa_cue_grid/
@@ -179,6 +207,12 @@ def _load_hotpotqa_per_row():
     d = d[d.stop_reason.isna() | (d.stop_reason.astype(str).str.strip() == "")]
     d["cue"] = d.run_name.astype(str)
     d["phrasing"] = HOTPOTQA_PHRASING
+    # The verbose question rewrite is a question-text condition, not a cue: file it as
+    # (VERBOSE_REWRITE, plain) so it fills the question-text slot and never masquerades
+    # as the (orig, plain) baseline.
+    vr = d.cue == "verbose_plain"
+    d.loc[vr, "phrasing"] = cn.VERBOSE_REWRITE
+    d.loc[vr, "cue"] = "plain"
     return d
 
 
@@ -189,13 +223,9 @@ def load_tokens_hotpotqa(per_row):
 
 
 def load_graded_hotpotqa(per_row):
-    # Headline accuracy is EM over NON-boolean rows only. On the ~4.7% of
-    # hotpotqa-300 whose gold is literally "yes"/"no", substring matching is
-    # meaningless ("no" occurs constantly in prose), so grade_hotpotqa_regex.py
-    # scores them with a separate first-standalone-yes/no-token matcher and keeps
-    # them out of the headline. Same convention here; dropping them symmetrically
-    # from both sides of every paired comparison keeps the pairing intact.
-    g = per_row[(~per_row.answer_is_boolean.astype(bool)) & (per_row.cue != "plain_rep2")].copy()
+    # Accuracy covers all 300 questions: grade_hotpotqa_regex.py already scores the 14
+    # yes/no golds with the first-standalone-yes/no-token rule in `strict`.
+    g = per_row[per_row.cue != "plain_rep2"].copy()
     g["regex"] = g["strict"].astype(int)
     return g[["model", "phrasing", "cue", "example_id", "regex"]]
 
@@ -205,9 +235,58 @@ def load_rerun_hotpotqa(per_row):
     # directory (the other two datasets keep theirs in a separate _rerun tree).
     # Unlike FRAMES/MedQA, its accuracy IS like-for-like with the panel's own bars:
     # both are EM from the same grader, since HotpotQA has no LLM judge anywhere.
-    r = per_row[(per_row.cue == "plain_rep2") & (~per_row.answer_is_boolean.astype(bool))].copy()
+    r = per_row[per_row.cue == "plain_rep2"].copy()
     r["regex"] = r["strict"].astype(int)
     return r[["model", "example_id", "regex", "search_calls"]]
+
+
+JUDGE = args.grader == "judge"
+JUDGE_PER_ROW = os.path.join(ROOT, "results/judge_llama31_70b/per_row.csv")
+_JUDGE_SOURCES = {"FRAMES": ("frames", ["frames_cues_full"], ["frames_cues_rerun"]),
+                  "MedQA": ("medqa", ["medqa_toolfix", "medqa_grid"], ["medqa_toolfix_rerun", "medqa_grid_rerun"]),
+                  "HotpotQA": ("hotpotqa", ["hotpotqa_cue_grid"], ["hotpotqa_cue_grid"])}
+_JR = {}
+
+
+def _judge_rows(ds, rerun=False):
+    """(model, phrasing, cue, example_id, search_calls, regex[=judge correct]) from the judge table.
+    The manifest already holds only the most recent run per (model, condition), so MedQA's
+    medqa_grid rows are exactly the cells with no toolfix rerun (the two Gemini models).
+    Rerun rows: MedQA uses medqa_toolfix_rerun where it exists, else medqa_grid_rerun."""
+    if "all" not in _JR:
+        d = pd.read_csv(JUDGE_PER_ROW, low_memory=False, dtype={"example_id": str})
+        _JR["all"] = d[d.model.isin(MODEL_ORDER)]
+    raw_ds, main, rr = _JUDGE_SOURCES[ds]
+    d = _JR["all"][_JR["all"].dataset == raw_ds].copy()
+    if ds == "HotpotQA":  # same stop_reason exclusion as _load_hotpotqa_per_row
+        d = d[d.stop_reason.isna() | (d.stop_reason.astype(str).str.strip().isin(["", "None"]))]
+        d["phrasing"], d["cue"] = HOTPOTQA_PHRASING, d.cond.astype(str)
+        d.loc[d.cue == "verbose_plain", ["phrasing", "cue"]] = [cn.VERBOSE_REWRITE, "plain"]
+        d = d[d.cue == "plain_rep2"] if rerun else d[d.cue != "plain_rep2"]
+    else:
+        d = d[d.source.isin(rr if rerun else main)]
+        if rerun and len(rr) > 1:
+            # MedQA noise floor: corrected-docstring rerun (9 open models, same docstring as
+            # their main grid) wins; the legacy medqa_grid_rerun only fills models without one
+            # (the two Gemini models, whose main grid is legacy too).
+            have = set(d.loc[d.source == rr[0], "model"])
+            d = d[(d.source == rr[0]) | ~d.model.isin(have)]
+        sp = d.cond.astype(str).str.split("_", n=1, expand=True)
+        d["phrasing"], d["cue"] = sp[0], sp[1]
+    d["search_calls"] = pd.to_numeric(d.search_calls, errors="coerce").fillna(0)
+    # Mocked-history offset, only on runs collected before the agent_sampler fix (f0e71ec),
+    # decided per cell by the pre-fix signature (every row >= offset). That signature is
+    # right for every cell here -- incl. medqa_toolfix, where the srv3-run gemma4 files ARE
+    # pre-fix (min=1) and the Athena-run files are post-fix (min=0) -- EXCEPT the HotpotQA
+    # Gemini runs: post-fix, but they search on every question, so min >= 1 anyway (same
+    # exception list as grade_hotpotqa_regex.KNOWN_POST_FIX_MODELS).
+    off = d["cue"].map(MOCK_HISTORY_OFFSET).fillna(0)
+    cmin = d.groupby(["model", "phrasing", "cue"])["search_calls"].transform("min")
+    post_fix = (d.dataset == "hotpotqa") & d.model.isin({"gemini-3.1-pro-preview", "gemini-3.5-flash"})
+    d["search_calls"] = (d["search_calls"] - off.where((cmin >= off) & ~post_fix, 0)).clip(lower=0)
+    d = d[d.judge_correct.notna()].copy()  # 3 unparsed judge replies
+    d["regex"] = d.judge_correct.astype(int)
+    return d[["model", "phrasing", "cue", "example_id", "search_calls", "regex"]]
 
 
 _TOK_SOURCES = {
@@ -218,7 +297,7 @@ _TOK_SOURCES = {
 HOTPOTQA_ROWS = _load_hotpotqa_per_row() if "HotpotQA" in DATASETS else None
 HOTPOTQA_MODELS = ([m for m in MODEL_ORDER if m in set(HOTPOTQA_ROWS.model)]
                    if HOTPOTQA_ROWS is not None else [])
-TOK = {ds: _TOK_SOURCES[ds]() for ds in DATASETS}
+TOK = {ds: (_judge_rows(ds) if JUDGE else _TOK_SOURCES[ds]()) for ds in DATASETS}
 
 _spec = importlib.util.spec_from_file_location("regrade_regex", os.path.join(ROOT, "scripts/regrade_regex.py"))
 _RG = importlib.util.module_from_spec(_spec)
@@ -249,16 +328,36 @@ ALL_PANELS = [
          models=MEDQA_REGEX_MODELS, grade_field="regex_strict", grade_label="EM"),
     # HotpotQA is a single panel: there is no LLM judge for it at all (every row was
     # collected with --no_grader), so no metric split is possible or needed. Its
-    # roster is whatever subset of MODEL_ORDER was actually run -- the two Gemini
-    # models were not, so this is a 9-model open-weights roster, not 11.
+    # roster is whatever subset of MODEL_ORDER was actually run -- all 11 models,
+    # since the two Gemini models were added to the full grid on 2026-09-29.
     dict(key="HotpotQA", ds="HotpotQA", raw_ds="hotpotqa",
-         label="HotpotQA (open-weights roster, EM)",
+         label="HotpotQA (EM)",
          models=HOTPOTQA_MODELS, grade_field="regex_strict", grade_label="EM"),
 ]
+if JUDGE:
+    _JL = "LLM judge (Llama 3.1 70B)"
+    ALL_PANELS = [
+        dict(key="FRAMES", ds="FRAMES", raw_ds="frames", label=f"FRAMES ({_JL})",
+             models=MODEL_ORDER, grade_field="judge", grade_label="LLM judge"),
+        dict(key="MedQA", ds="MedQA", raw_ds="medqa", label=f"MedQA ({_JL})",
+             models=MODEL_ORDER, grade_field="judge", grade_label="LLM judge"),
+        dict(key="HotpotQA", ds="HotpotQA", raw_ds="hotpotqa", label=f"HotpotQA ({_JL})",
+             models=HOTPOTQA_MODELS or MODEL_ORDER, grade_field="judge", grade_label="LLM judge"),
+    ]
 PANELS = [p for p in ALL_PANELS if p["ds"] in DATASETS]
 if not PANELS:
     raise SystemExit(f"no panels for --datasets {DATASETS}")
 GRADE_LABEL = {p["key"]: p["grade_label"] for p in PANELS}
+
+
+def plot_title(key):
+    """Panel label with the grader stripped. PANEL_LABEL still carries it for the
+    emitted markdown tables, where naming the grader is the point; on the figure
+    itself it is methodology and lives in the caption instead."""
+    t = PANEL_LABEL[key]
+    for tok in (", LLM-judge", ", EM", " (EM)", " (open-weights roster)"):
+        t = t.replace(tok, "")
+    return t
 
 
 def load_graded(dataset, grid_dir, grade_field):
@@ -290,7 +389,8 @@ def load_graded(dataset, grid_dir, grade_field):
 
 GRID_DIR_FOR = {"FRAMES": os.path.join(ROOT, "results/frames_cues_full"),
                 "MedQA": os.path.join(ROOT, "results/medqa_grid")}
-GRADED = {p["key"]: (load_graded_hotpotqa(HOTPOTQA_ROWS) if p["ds"] == "HotpotQA"
+GRADED = {p["key"]: (_judge_rows(p["ds"]) if p["grade_field"] == "judge"
+                     else load_graded_hotpotqa(HOTPOTQA_ROWS) if p["ds"] == "HotpotQA"
                      else load_graded(p["raw_ds"], GRID_DIR_FOR[p["ds"]], p["grade_field"]))
           for p in PANELS}
 
@@ -324,18 +424,21 @@ _RERUN_SOURCES = {
     "MedQA": lambda: load_rerun("medqa", os.path.join(ROOT, "results/medqa_grid_rerun")),
     "HotpotQA": lambda: load_rerun_hotpotqa(HOTPOTQA_ROWS),
 }
-RERUN = {ds: _RERUN_SOURCES[ds]() for ds in DATASETS}
+RERUN = {ds: (_judge_rows(ds, rerun=True)[["model", "example_id", "regex", "search_calls"]]
+              if JUDGE else _RERUN_SOURCES[ds]()) for ds in DATASETS}
 
 
 def get_conditions(ds):
     base_ph = "verbose" if ds == "FRAMES" else "orig"
     if ds == "HotpotQA":
         base_ph = HOTPOTQA_PHRASING
+    # Question-text slot: the terse rewrite on FRAMES/MedQA, the verbose rewrite on HotpotQA.
+    q_ph = cn.VERBOSE_REWRITE if ds == "HotpotQA" else "terse"
     # Order follows the paper's taxonomy: Style (terse, polite), Conversation
     # State (general multiturn, search multiturn), Directives (short,
     # detailed, direct, structured, capability-framing).
     conds = [
-        ("terse", "plain"),
+        (q_ph, "plain"),
         (base_ph, "polite"),
         (base_ph, "multiturn"),
         (base_ph, "searchmulti"),
@@ -349,15 +452,10 @@ def get_conditions(ds):
 
 
 def get_label(ph, cue):
-    if cue == "natural":
-        return "SHORT"
-    if cue == "confident_parametric":
-        return "CONFIDENT"
-    if cue == "plain":
-        return "TERSE"
-    if cue == "searchmulti":
-        return "SEARCH\nMULTITURN"
-    return cue.upper()
+    """Delegates to src/cue_names.py. Do not re-declare labels here -- six figure
+    scripts used to carry their own dict and they disagreed four ways on
+    confident_parametric alone."""
+    return cn.label(ph, cue)
 
 
 def search_pct_change(tok, m, target_ph, target_cue, base_ph, base_cue="plain"):
@@ -425,6 +523,38 @@ def rerun_zero_search_pp(ds, m, base_ph, base_cue="plain"):
     if len(j) < RERUN_MIN_N:
         return np.nan
     return 100.0 * ((j["t"] == 0).mean() - (j["b"] == 0).mean())
+
+
+# A model that rarely searches leaves only a handful of searched-in-both questions, and one
+# runaway trajectory then dominates its depth delta (nemotron-3-nano on the MedQA rerun: 14
+# questions, one going 1 -> 24 calls, +178%, which alone produced a +11% noise-floor bar).
+DEPTH_MIN_BOTH = 30
+
+
+def _depth_both_pct(j, t_col, b_col):
+    """% change in mean search calls over questions searched (>=1 call) under BOTH conditions.
+    Questions that move between 0 and >=1 calls are the zero-search table's job; restricting
+    to the searched-in-both set keeps them out of the depth comparison, so the depth bar is
+    not biased by which questions stopped being searched (composition effect)."""
+    both = j[(j[t_col] > 0) & (j[b_col] > 0)]
+    if len(both) < DEPTH_MIN_BOTH:
+        return np.nan
+    mb = both[b_col].mean()
+    return 100.0 * (both[t_col].mean() - mb) / mb
+
+
+def depth_both_pct_change(tok, m, target_ph, target_cue, base_ph, base_cue="plain"):
+    sub = tok[tok.model == m]
+    t = sub[(sub.phrasing == target_ph) & (sub.cue == target_cue)][["example_id", "search_calls"]].rename(columns={"search_calls": "t"})
+    b = sub[(sub.phrasing == base_ph) & (sub.cue == base_cue)][["example_id", "search_calls"]].rename(columns={"search_calls": "b"})
+    return _depth_both_pct(t.merge(b, on="example_id").dropna(), "t", "b")
+
+
+def rerun_depth_both_pct(ds, m, base_ph, base_cue="plain"):
+    tok, rr = TOK[ds], RERUN[ds]
+    b = tok[(tok.model == m) & (tok.phrasing == base_ph) & (tok.cue == base_cue)][["example_id", "search_calls"]].rename(columns={"search_calls": "b"})
+    t = rr[rr.model == m][["example_id", "search_calls"]].rename(columns={"search_calls": "t"})
+    return _depth_both_pct(t.merge(b, on="example_id").dropna(), "t", "b")
 
 
 def example_level_spearman(tok, gdf, m, target_ph, target_cue, base_ph, base_cue="plain"):
@@ -504,19 +634,10 @@ def stars(q):
 # multiturn / search multiturn), Directives (short/detailed/direct/
 # structured/capability-framing — confident_parametric is a Directive, not
 # a separate category, in the paper's framing).
-GROUP_COLOR = {
-    "Variation Measurement": "#9e9e9e",
-    "Style": "#5aae61",
-    "Conversation State": "#e08214",
-    "Directives": "#0571b0",
-}
-CUE_GROUP = {
-    "REFERENCE": "Variation Measurement",
-    "polite": "Style", "plain": "Style",
-    "multiturn": "Conversation State", "searchmulti": "Conversation State",
-    "natural": "Directives", "elaborate": "Directives",
-    "query": "Directives", "direct": "Directives", "confident_parametric": "Directives",
-}
+GROUP_COLOR = cn.GROUP_COLOR
+GROUP_HATCH = cn.GROUP_HATCH
+# "REFERENCE" is this script's internal name for the rerun noise-floor bar.
+CUE_GROUP = dict(cn.CUE_GROUP, REFERENCE=cn.CUE_GROUP["rerun"])
 CUE_COLOR = {k: GROUP_COLOR[v] for k, v in CUE_GROUP.items()}
 
 PANEL_KEYS = [p["key"] for p in PANELS]
@@ -529,25 +650,40 @@ for panel in PANELS:
     tok, gdf = TOK[ds], GRADED[key]
     base_ph, conds = get_conditions(ds)
 
-    labels = ["RERUN\n(noise floor)"]
+    labels = [cn.CUE_LABEL["rerun"]]
+    keys = ["rerun"]
     colors = [CUE_COLOR["REFERENCE"]]
     groups = [CUE_GROUP["REFERENCE"]]
     search_arrs = [np.array([rerun_search_pct(ds, m, base_ph) for m in models])]
     acc_arrs = [np.array([rerun_acc_pp(ds, gdf, m, base_ph) for m in models])]
     zero_search_arrs = [np.array([rerun_zero_search_pp(ds, m, base_ph) for m in models])]
+    depth_arrs = [np.array([rerun_depth_both_pct(ds, m, base_ph) for m in models])]
     corr_arrs = [np.array([rerun_example_level_spearman(ds, gdf, m, base_ph) for m in models])]
 
     for (ph, cue) in conds:
+        k = cn.cue_key(ph, cue)
         labels.append(get_label(ph, cue))
-        colors.append(CUE_COLOR.get(cue, "#666"))
-        groups.append(CUE_GROUP.get(cue, "Directives"))
+        keys.append(k)
+        colors.append(CUE_COLOR.get(k, "#666"))
+        groups.append(CUE_GROUP.get(k, "Directive"))
         search_arrs.append(np.array([search_pct_change(tok, m, ph, cue, base_ph) for m in models]))
         acc_arrs.append(np.array([acc_pp_change(gdf, m, ph, cue, base_ph) for m in models]))
         zero_search_arrs.append(np.array([zero_search_pp_change(tok, m, ph, cue, base_ph) for m in models]))
+        depth_arrs.append(np.array([depth_both_pct_change(tok, m, ph, cue, base_ph) for m in models]))
         corr_arrs.append(np.array([example_level_spearman(tok, gdf, m, ph, cue, base_ph) for m in models]))
 
-    DATA[key] = dict(labels=labels, colors=colors, groups=groups, base_ph=base_ph, search=search_arrs, acc=acc_arrs,
-                      zero_search=zero_search_arrs, corr=corr_arrs)
+    # The MedQA rerun ACCURACY bar is a grading artifact, not a noise floor:
+    # results/medqa_grid_rerun/ was never LLM-graded, so this bar is EM-graded
+    # while every other bar in a MedQA LLM-judge panel is judge-graded, and EM
+    # undercounts MedQA accuracy by 26-36pp. It rendered as -35.7pp***, which
+    # stretched the axis to -40 and compressed every real effect (+2.3..-1.5pp)
+    # to invisibility. Search-based rerun bars are unaffected and are kept.
+    if ds == "MedQA" and not JUDGE:  # judge mode grades the rerun with the same judge
+        acc_arrs[0] = np.full_like(acc_arrs[0], np.nan, dtype=float)
+
+    DATA[key] = dict(labels=labels, keys=keys, colors=colors, groups=groups, base_ph=base_ph,
+                      search=search_arrs, acc=acc_arrs,
+                      zero_search=zero_search_arrs, depth=depth_arrs, corr=corr_arrs)
 
 N_BARS = len(DATA[PANEL_KEYS[0]]["labels"])  # 10 (noise floor + 9 cues)
 
@@ -572,7 +708,14 @@ def family_qmap(metric, test_method):
     return {idx: q for idx, q in zip(pval_index, qvals)}
 
 
-def render(estimator_name, stat_fn, test_method, name_stub):
+SEARCH_ROW = {
+    "search": ("Δ Search calls (%)", "{:+.0f}%"),
+    # depth: questions searched under both conditions only -- pairs with Table 1 (zero-search)
+    "depth": ("Δ Search depth (%)", "{:+.0f}%"),
+}
+
+
+def render(estimator_name, stat_fn, test_method, name_stub, search_metric="search"):
     """estimator_name in {'mean','median'}; test_method in {'ttest','wilcoxon'}.
     Saves one figure per panel: {name_stub}_{panel_key}{SUFFIX}.png"""
     # --- collect raw p-values across the full family: 2 metrics x N_PANELS panels x N_BARS bars ---
@@ -581,7 +724,7 @@ def render(estimator_name, stat_fn, test_method, name_stub):
     pval_index = []  # (ds, metric, bar_idx)
     pvals = []
     for ds in PANEL_KEYS:
-        for metric in ["search", "acc"]:
+        for metric in [search_metric, "acc"]:
             for bi, arr in enumerate(DATA[ds][metric]):
                 pval_index.append((ds, metric, bi))
                 pvals.append(raw_pvalue(arr, test_method))
@@ -598,16 +741,28 @@ def render(estimator_name, stat_fn, test_method, name_stub):
         labels, colors = d["labels"], d["colors"]
         xb = np.arange(len(labels))
 
-        fig, axes = plt.subplots(2, 1, figsize=(8, 8.6), constrained_layout=True, sharex=True)
+        # Authored AT the printed width (6.0in = \textwidth). The previous
+        # (8, 8.6) authoring was downscaled 0.24x by a 3-across \includegraphics
+        # row, which put the tick labels at 2.4pt on paper.
+        # Height is NOT scaled with width: the vertical budget is set by two stacked
+        # axes plus rotated tick labels, not by the column width. Scaling it squeezed
+        # the two y-axis labels into each other at narrower widths.
+        fig, axes = plt.subplots(2, 1, figsize=(FIG_W, 3.15),
+                                 constrained_layout=True, sharex=True)
 
         for row, metric, ylabel, fmt in [
-            (0, "search", f"Δ Search calls (%)\n{estimator_name}", "{:+.0f}%"),
-            (1, "acc", f"Δ {GRADE_LABEL[ds]} accuracy (pp)\n{estimator_name}", "{:+.1f}"),
+            (0, search_metric, f"{SEARCH_ROW[search_metric][0]}\n{estimator_name}", SEARCH_ROW[search_metric][1]),
+            (1, "acc", f"Δ accuracy (pp)\n{estimator_name}", "{:+.1f}"),
         ]:
             ax = axes[row]
             pts = [point_estimate(arr, stat_fn) for arr in d[metric]]
             bars = ax.bar(xb, pts, 0.62, color=colors)
-            bars[0].set_hatch("//"); bars[0].set_edgecolor("#444")
+            # Hatch as well as colour: the four group fills were colour-only and
+            # green/gray converge in grayscale.
+            for bar, g in zip(bars, d["groups"]):
+                bar.set_hatch(GROUP_HATCH[g])
+                bar.set_edgecolor("#333333")
+                bar.set_linewidth(0.6)
             finite = [v for v in pts if not np.isnan(v)]
             pad = 0.05 * (max(finite) - min(finite) or 1) if finite else 1
             for xi, val in zip(xb, pts):
@@ -619,31 +774,40 @@ def render(estimator_name, stat_fn, test_method, name_stub):
                 # never between zero and the tip, so it never overlaps the fill
                 y = val + pad if val >= 0 else val - pad
                 va = "bottom" if val >= 0 else "top"
-                ax.text(xi, y, label, ha="center", va=va, fontsize=9, fontweight="bold")
+                ax.text(xi, y, label, ha="center", va=va, fontsize=6.8, fontweight="bold")
             ax.axhline(0, color="#333", lw=0.9)
-            ax.axvline(0.5, color="gray", linestyle="--", lw=1.1)
+            # A divider at EVERY group boundary. Previously only the first was
+            # drawn, so Style / Conversation state / Directive ran together.
+            for bi in range(1, len(d["groups"])):
+                if d["groups"][bi] != d["groups"][bi - 1]:
+                    ax.axvline(bi - 0.5, color="#bbbbbb", linestyle="--", lw=0.9)
             ax.spines[["top", "right"]].set_visible(False)
             ax.grid(axis="y", color="#eee", lw=0.8, zorder=0)
             ax.set_axisbelow(True)
             ax.margins(y=0.15)
             if row == 0:
-                ax.set_title(PANEL_LABEL[ds], fontsize=11)
+                ax.set_title(plot_title(ds), fontsize=8.5)
             else:
                 ax.set_xticks(xb)
-                ax.set_xticklabels(labels, rotation=25, ha="right", fontsize=10)
-            ax.set_ylabel(ylabel)
+                short = [cn.CUE_LABEL_SHORT.get(k, l) for k, l in zip(d["keys"], labels)]
+                ax.set_xticklabels(short, rotation=28, ha="right", fontsize=7.2)
+            ax.set_ylabel(ylabel, fontsize=7.5)
+            ax.tick_params(labelsize=7.5)
 
-        handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in GROUP_COLOR.values()]
-        fig.legend(handles, GROUP_COLOR.keys(), loc="lower center", ncol=2, fontsize=9.5,
+        handles = [plt.Rectangle((0, 0), 1, 1, facecolor=GROUP_COLOR[g],
+                                 hatch=GROUP_HATCH[g], edgecolor="#333333")
+                   for g in cn.GROUP_ORDER]
+        fig.legend(handles, cn.GROUP_ORDER, loc="lower center", ncol=5, fontsize=6.8,
                    bbox_to_anchor=(0.5, -0.09), frameon=False)
 
-        out_path = os.path.join(OUT, f"{name_stub}_{ds}{SUFFIX}.png")
-        fig.savefig(out_path)
+        for ext in ("pdf", "png"):
+            out_path = os.path.join(OUT, f"{name_stub}_{ds}{SUFFIX}.{ext}")
+            fig.savefig(out_path, dpi=300)
+            print(f"Saved {out_path}")
         plt.close(fig)
-        print(f"Saved {out_path}")
 
 
-DATASET_COLOR = {"FRAMES": "#2c7fb8", "MedQA_llm6": "#d95f02", "MedQA_regex5": "#e7a55c",
+DATASET_COLOR = {"FRAMES": "#2c7fb8", "MedQA": "#d95f02", "MedQA_llm6": "#d95f02", "MedQA_regex5": "#e7a55c",
                  "HotpotQA": "#5aae61"}
 
 
@@ -704,8 +868,93 @@ def render_zero_search_dotplot(metric, stat_fn, test_method, value_fmt, out_name
     print(f"Saved {out_path}")
 
 
+def render_row(name, estimator_name="mean", stat_fn=np.mean, test_method="ttest", search_metric="depth"):
+    """One figure, all loaded panels side by side; y shared across panels within a metric row.
+    BH-FDR family = (search_metric, acc) x bars WITHIN each panel -- identical to running the
+    per-dataset render() once per dataset, which is what the paper caption states."""
+    qmap = {}
+    for ds in PANEL_KEYS:
+        idx, pv = [], []
+        for metric in [search_metric, "acc"]:
+            for bi, arr in enumerate(DATA[ds][metric]):
+                idx.append((ds, metric, bi)); pv.append(raw_pvalue(arr, test_method))
+        pv = np.array(pv); ok = ~np.isnan(pv); q = np.full_like(pv, np.nan)
+        if ok.sum():
+            q[ok] = multipletests(pv[ok], alpha=0.05, method="fdr_bh")[1]
+        qmap.update(dict(zip(idx, q)))
+
+    n = len(PANEL_KEYS)
+    fig, axes = plt.subplots(2, n, figsize=(FIG_W, 2.9), sharey="row", sharex="col",
+                             constrained_layout=True, squeeze=False)
+    # one-line y labels (the two-line "...\nmean" ones collide at this height); bar labels drop
+    # the "%" -- the axis carries the unit -- so adjacent starred labels don't run together.
+    rows = [(0, search_metric, {"depth": "Δ depth (%)", "search": "Δ calls (%)"}[search_metric], "{:+.0f}"),
+            (1, "acc", "Δ acc. (pp)", "{:+.1f}")]
+    for row, metric, ylabel, fmt in rows:
+        allpts = [v for ds in PANEL_KEYS for v in (point_estimate(a, stat_fn) for a in DATA[ds][metric]) if not np.isnan(v)]
+        pad = 0.05 * (max(allpts) - min(allpts) or 1)
+        for col, ds in enumerate(PANEL_KEYS):
+            ax, d = axes[row, col], DATA[ds]
+            xb = np.arange(len(d["labels"]))
+            pts = [point_estimate(a, stat_fn) for a in d[metric]]
+            bars = ax.bar(xb, pts, 0.68, color=d["colors"])
+            for bar, g in zip(bars, d["groups"]):
+                bar.set_hatch(GROUP_HATCH[g]); bar.set_edgecolor("#333333"); bar.set_linewidth(0.5)
+            for xi, val in zip(xb, pts):
+                if np.isnan(val):
+                    continue
+                ax.text(xi, val + pad if val >= 0 else val - pad, fmt.format(val) + stars(qmap.get((ds, metric, xi))),
+                        ha="center", va="bottom" if val >= 0 else "top", fontsize=5.2, fontweight="bold")
+            ax.axhline(0, color="#333", lw=0.8)
+            for bi in range(1, len(d["groups"])):
+                if d["groups"][bi] != d["groups"][bi - 1]:
+                    ax.axvline(bi - 0.5, color="#bbbbbb", linestyle="--", lw=0.7)
+            ax.spines[["top", "right"]].set_visible(False)
+            ax.grid(axis="y", color="#eee", lw=0.7, zorder=0); ax.set_axisbelow(True)
+            ax.margins(y=0.18, x=0.02)
+            ax.tick_params(labelsize=6.5, length=2)
+            if row == 0:
+                ax.set_title(ds, fontsize=8.5)
+            else:
+                ax.set_xticks(xb)
+                short = [cn.CUE_LABEL_SHORT.get(k, l).replace(" (noise floor)", "") for k, l in zip(d["keys"], d["labels"])]
+                ax.set_xticklabels(short, rotation=55, ha="right", rotation_mode="anchor", fontsize=5.8)
+            if col == 0:
+                ax.set_ylabel(ylabel, fontsize=7)
+    fig.align_ylabels(axes[:, 0])
+    handles = [plt.Rectangle((0, 0), 1, 1, facecolor=GROUP_COLOR[g], hatch=GROUP_HATCH[g], edgecolor="#333333")
+               for g in cn.GROUP_ORDER]
+    fig.legend(handles, cn.GROUP_ORDER, loc="outside lower center", ncol=5, fontsize=6.3, frameon=False,
+               handlelength=1.6, columnspacing=1.2)
+    for ext in ("pdf", "png"):
+        out_path = os.path.join(OUT, f"{name}{SUFFIX}.{ext}")
+        fig.savefig(out_path, dpi=300); print(f"Saved {out_path}")
+    plt.close(fig)
+
+
+if args.estimator_report:
+    rows = []
+    for ds in PANEL_KEYS:
+        for lab, arr in list(zip(DATA[ds]["labels"], DATA[ds]["search"]))[1:]:  # [0] is the rerun bar
+            v = clean(arr)
+            mn, md = float(np.mean(v)), float(np.median(v))
+            rows.append((ds, lab, len(v), mn, md, mn - md, np.sign(mn) != np.sign(md)))
+    bad = sorted([r for r in rows if r[6] or abs(r[5]) > 10], key=lambda r: -abs(r[5]))
+    for ds, lab, n, mn, md, gap, flip in bad:
+        print(f"  {ds:9s} {lab:24s} n={n:2d} mean={mn:+6.1f}%  median={md:+6.1f}%   "
+              + ("SIGN FLIP" if flip else f"gap {gap:+.0f}pp"))
+    print(f"{len(bad)} of {len(rows)} (dataset, framing) combinations disagree; "
+          f"{sum(r[6] for r in rows)} flip sign.")
+    sys.exit(0)
+
+if args.row_figure:
+    render_row(args.row_figure)
+    sys.exit(0)
+
 render("mean", np.mean, "ttest", "brief_aggregate_search_acc_mean")
 render("median", np.median, "wilcoxon", "brief_aggregate_search_acc_median")
+render("mean", np.mean, "ttest", "brief_aggregate_depth_acc_mean", search_metric="depth")
+render("median", np.median, "wilcoxon", "brief_aggregate_depth_acc_median", search_metric="depth")
 render_zero_search_dotplot("zero_search", np.mean, "ttest", "{:+.0f}pp",
                             "brief_zero_search_dotplot", "Δ zero-search rate (pp) — mean, filled = q<.05 (BH-FDR)")
 
@@ -820,23 +1069,34 @@ def HOTPOTQA_GRADING_NOTE():
     "with `--no_grader`, so `sampler_correct` is `None` on all of them and there is no LLM judge "
     "to fall back on. Verdicts come from `scripts/grade_hotpotqa_regex.py`, which imports "
     "`regrade_regex.py`'s match functions, so this is the same grader as the FRAMES panel's EM. "
-    "Two HotpotQA-specific exclusions, both inherited from that script so the numbers here match "
-    "its own tables: the ~4.7% of examples whose gold is literally `yes`/`no` are dropped from "
-    "accuracy (substring matching is meaningless on them -- `no` occurs constantly in prose), and "
+    "The ~4.7% of examples whose gold is literally `yes`/`no` stay in accuracy, graded by their "
+    "first standalone yes/no token rather than by substring (substring matching is meaningless on "
+    "them -- `no` occurs constantly in prose). One HotpotQA-specific exclusion, inherited from that "
+    "script so the numbers here match its own tables: "
     "rows with `stop_reason` set (1 row in 29,700, a `UsageLimitExceeded` salvage with 100 search "
-    "calls) are dropped from every aggregate. The roster is the "
-    f"{N_MODELS_BY_PANEL['HotpotQA']} open-weights models that were run on HotpotQA -- both Gemini "
-    "models are absent, so this panel is not the same 11-model roster as FRAMES. The FRAMES "
+    "calls) are dropped from every aggregate. The roster is the same 11 models as FRAMES. The FRAMES "
     "cue-robustness SFT checkpoint present in the grid directory is also excluded: it is trained "
     "to be cue-invariant by construction, so averaging it in would dilute the effect being "
     "measured. Unlike FRAMES/MedQA, the RERUN (noise-floor) row here IS like-for-like with the "
     "panel's other bars -- same EM grader, since there is no LLM judge anywhere in this dataset. "
-    "The TERSE bar is empty: the HotpotQA grid has a single phrasing and was never re-run under "
-    "the terse rewrite."
+    "The question-text bar is VERBOSE REWRITE, not NEUTRAL REWRITE: HotpotQA's own questions are "
+    "already terse benchmark phrasing, so the rewrite goes the other way -- a first-person, "
+    "conversational restatement of the same question (`data/hotpotqa_300_verbose.jsonl`, audited "
+    "for equivalence, no bridge/answer leak and no added facts). Like every bar it is measured "
+    "against the dataset's own `plain`, so it reads verbose-minus-terse; flip its sign to compare it "
+    "with the FRAMES/MedQA NEUTRAL REWRITE bar, which reads terse-minus-verbose."
 )
 
 GRADING_NOTES = []
-if any(p['ds'] == 'MedQA' for p in PANELS):
+if JUDGE:
+    GRADING_NOTES.append(
+        "**Grading (judge mode):** accuracy on every panel is the Llama-3.1-70B judge with the SimpleQA "
+        "grader prompt (scripts/judge_pilot_run.py; MedQA adds the hidden options and keyed answer), "
+        "including the RERUN row. MedQA is one 11-model panel on the most recent runs: corrected search "
+        "docstring for the 9 open models, original runs for the 2 Gemini models; its RERUN row is each model's own rerun "
+        "(corrected docstring for the 9 open models, original for Gemini). Search calls come from the same rows (mocked-history offset applied "
+        "per cell).")
+elif any(p['ds'] == 'MedQA' for p in PANELS):
     GRADING_NOTES.append(MEDQA_GRADING_NOTE())
 if any(p['ds'] == 'HotpotQA' for p in PANELS):
     GRADING_NOTES.append(HOTPOTQA_GRADING_NOTE())

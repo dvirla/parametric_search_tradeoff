@@ -27,6 +27,7 @@ The suppression figure is skipped for any dataset without thinking-token data
 (HotpotQA has no downloaded Logfire traces, so no thinking tokens exist for it).
 """
 import os
+import sys
 import argparse
 import importlib.util
 import numpy as np
@@ -89,6 +90,10 @@ plt.rcParams.update({"font.size": 11, "axes.titlesize": 12, "axes.titleweight": 
                      "figure.dpi": 130, "savefig.bbox": "tight"})
 
 
+sys.path.insert(0, os.path.join(ROOT, 'src'))
+import cue_names as cn   # canonical labels -- see src/cue_names.py
+
+
 def base_cue(cond):
     c = cond
     for p in ("verbose_", "terse_", "orig_", "epi_strong_"):
@@ -121,7 +126,7 @@ def load_tokens(path):
 # applied -- do not subtract MOCK_HISTORY_OFFSET again.
 # Kept in step with the same loaders in scripts/make_aggregate_cue_tradeoff_figure.py.
 HOTPOTQA_PER_ROW = os.path.join(ROOT, "results/hotpotqa_cue_grid_regex/per_row.csv")
-HOTPOTQA_PHRASING = "orig"   # single phrasing; the grid was never re-run under "terse"
+HOTPOTQA_PHRASING = "orig"   # the original (already terse) question text; see get_conditions
 HOTPOTQA_EXCLUDE_SLUGS = {"gemma4-frames-robust-q4km_latest"}  # cue-invariant SFT transfer arm
 
 
@@ -139,6 +144,12 @@ def _load_hotpotqa_per_row():
     d = d[d.stop_reason.isna() | (d.stop_reason.astype(str).str.strip() == "")]
     d["cue"] = d.run_name.astype(str)
     d["phrasing"] = HOTPOTQA_PHRASING
+    # The verbose question rewrite is a question-text condition, not a cue: file it as
+    # (VERBOSE_REWRITE, plain) so it fills the question-text slot and never masquerades
+    # as the (orig, plain) baseline.
+    vr = d.cue == "verbose_plain"
+    d.loc[vr, "phrasing"] = cn.VERBOSE_REWRITE
+    d.loc[vr, "cue"] = "plain"
     return d
 
 
@@ -154,11 +165,9 @@ def load_tokens_hotpotqa(rows):
 
 
 def load_graded_hotpotqa(rows):
-    # EM over NON-boolean rows only -- on the ~4.7% of examples whose gold is
-    # literally "yes"/"no", substring matching is meaningless ("no" occurs
-    # constantly in prose), so grade_hotpotqa_regex.py scores those separately and
-    # keeps them out of the headline. Dropped symmetrically from both sides here.
-    g = rows[(~rows.answer_is_boolean.astype(bool)) & (rows.cue != "plain_rep2")].copy()
+    # Accuracy covers all 300 questions: grade_hotpotqa_regex.py already scores the 14
+    # yes/no golds with the first-standalone-yes/no-token rule in `strict`.
+    g = rows[rows.cue != "plain_rep2"].copy()
     g["regex"] = g["strict"].astype(int)
     g["llm"] = np.nan          # no LLM judge exists for HotpotQA
     return g[["model", "phrasing", "cue", "example_id", "regex", "llm"]]
@@ -168,7 +177,7 @@ def load_rerun_hotpotqa(rows):
     # HotpotQA's noise floor is the `plain_rep2` replicate inside the SAME grid dir
     # (FRAMES/MedQA keep theirs in a separate _rerun tree). Unlike those two, its
     # accuracy IS like-for-like with the panel's other bars: same EM grader.
-    r = rows[(rows.cue == "plain_rep2") & (~rows.answer_is_boolean.astype(bool))].copy()
+    r = rows[rows.cue == "plain_rep2"].copy()
     r["regex"] = r["strict"].astype(int)
     return r[["model", "example_id", "regex", "search_calls"]]
 
@@ -236,7 +245,7 @@ _RERUN_SOURCES = {
 }
 RERUN = {ds: _RERUN_SOURCES[ds]() for ds in DATASETS}
 RERUN_MIN_N = 100  # need at least this many paired examples to show the reference bar
-RERUN_LABEL = "PLAIN↔PLAIN"
+RERUN_LABEL = cn.CUE_LABEL["rerun"]
 
 
 def rerun_search_delta(ds, m, base_ph, base_cue="plain"):
@@ -280,12 +289,13 @@ def get_conditions(ds):
     base_ph = "verbose" if ds == "FRAMES" else "orig"
     if ds == "HotpotQA":
         base_ph = HOTPOTQA_PHRASING
-    # The ("terse", "plain") slot is kept for every dataset so the bar positions and
-    # the group dividers line up across figures; on HotpotQA it simply has no data
-    # and renders as an empty slot (that grid has one phrasing only).
+    # The question-text slot is kept for every dataset so the bar positions and the group
+    # dividers line up across figures. FRAMES/MedQA put their terse rewrite there; HotpotQA's
+    # own questions are already terse, so it holds the VERBOSE rewrite instead.
+    q_ph = cn.VERBOSE_REWRITE if ds == "HotpotQA" else "terse"
     conds = [
         (base_ph, "polite"),
-        ("terse", "plain"),
+        (q_ph, "plain"),
         (base_ph, "multiturn"),
         (base_ph, "searchmulti"),
         (base_ph, "natural"),
@@ -298,13 +308,10 @@ def get_conditions(ds):
 
 
 def get_label(ph, cue):
-    if cue == "plain":
-        return f"{ph.upper()} (PLAIN)"
-    if cue == "natural":
-        return "SHORT"
-    if cue == "confident_parametric":
-        return "NO SEARCH NEEDED"
-    return cue.upper()
+    """Delegates to src/cue_names.py -- this script used to disagree with every
+    other figure in the paper (NO SEARCH NEEDED vs CONFIDENT, SEARCHMULTI vs
+    SEARCH MULTITURN, TERSE (PLAIN) vs TERSE)."""
+    return cn.CUE_LABEL_SHORT.get(cn.cue_key(ph, cue), cn.label(ph, cue))
 
 
 def has_model(container, m):
@@ -418,6 +425,14 @@ def rerun_zero_search_delta(ds, m, base_ph, base_cue="plain"):
     return 100 * (n10 - n01) / Nn, pv, Nn
 
 
+def label_offset(vals, cap):
+    """Vertical gap between a bar and its value label: `cap` data units, shrunk to 4% of the
+    panel's value range when that is smaller. A fixed gap overshoots the axes on a panel with a
+    tiny range (the HotpotQA Gemini panels carry a single question-text bar of a few units)."""
+    v = [x for x in vals if not np.isnan(x)] + [0.0]
+    return min(cap, 0.04 * (max(v) - min(v)) or cap)
+
+
 def blank_panel(ax, m, ds, r):
     ax.set_axis_off()
     ax.text(0.5, 0.5, f"{MODEL_LABEL[m]}\n({ds})\nno data", ha="center", va="center",
@@ -440,18 +455,39 @@ MODEL_GROUP_1 = [m for m in ['gemini-3.1-pro-preview', 'qwen3.5_122b', 'gemma4_3
 MODEL_GROUP_2 = [m for m in MODEL_ORDER if m not in MODEL_GROUP_1]
 MODEL_GROUPS = [('primary', MODEL_GROUP_1), ('secondary', MODEL_GROUP_2)]
 
+# Each panel is a single model (named in its row label), so a per-point colour
+# carried no information -- it just re-stated the row. Spend it on the CUE instead
+# and drop the text annotations: with 6 cues and frequently co-located points, no
+# offset scheme keeps 3+ overlapping labels legible, and the labels were the last
+# real collision left in this figure. Okabe-Ito, each with its own marker.
+SUPP_CUE_STYLE = {
+    "polite":       ("#0072B2", "o"),
+    "terse_plain":  ("#E69F00", "s"),
+    "natural":      ("#009E73", "^"),
+    "elaborate":    ("#CC79A7", "D"),
+    "query":        ("#56B4E9", "v"),
+    "direct":       ("#D55E00", "P"),
+}
+
+
 def _plot_suppression(group_name, MODEL_ORDER, supp_datasets):
     """FIG 3: suppression-vs-substitution scatter. Split out of plot_all() because
     it is the one figure that needs thinking tokens, so it renders only the subset
     of datasets that have them (see THINKING_DATASETS)."""
     N = len(MODEL_ORDER)
-    fig, axes = plt.subplots(len(supp_datasets), N, figsize=(3.9 * N, 4 * len(supp_datasets)),
+    # TRANSPOSED: rows are MODELS, columns are DATASETS. Authored at the printed
+    # width either way, but the old models-as-columns layout gave each panel only
+    # 1.5in -- too narrow for a scatter carrying numeric ticks AND per-point cue
+    # labels, so the tick labels merged into mush ("-2.5.0", "-0001") and the
+    # y-axis label overprinted the panel title. Two columns gives ~2.8in per panel.
+    fig, axes = plt.subplots(N, len(supp_datasets),
+                             figsize=(cn.FULL_WIDTH, 1.95 * N),
                              constrained_layout=True, squeeze=False)
     for r, ds in enumerate(supp_datasets):
         tok = TOK[ds]
         base_ph, conds = get_conditions(ds)
         for cidx, m in enumerate(MODEL_ORDER):
-            ax = axes[r][cidx]
+            ax = axes[cidx][r]
             pts = []
             for (ph, cue) in conds:
                 p = abs_change_ci(tok, m, ph, cue, base_ph)
@@ -460,6 +496,9 @@ def _plot_suppression(group_name, MODEL_ORDER, supp_datasets):
             if not pts:
                 blank_panel(ax, m, ds, r)
                 continue
+            from matplotlib.ticker import MaxNLocator
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=4, prune="both"))
+            ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
             xs, ys = [p["x"] for p in pts], [p["y"] for p in pts]
             xmarg = (max(xs) - min(xs) or 1) * 0.25 + max(abs(p["xhi"] - p["x"]) for p in pts)
             ymarg = (max(ys) - min(ys) or 1) * 0.25 + max(abs(p["yhi"] - p["y"]) for p in pts)
@@ -472,27 +511,45 @@ def _plot_suppression(group_name, MODEL_ORDER, supp_datasets):
             ax.axvline(0, color="#888", lw=0.8)
             for p in pts:
                 sig_both = p["xsig"] and p["ysig"]
-                col = MODEL_COLOR[m]
+                key = cn.cue_key(p["ph"], p["cue"])
+                col, mk = SUPP_CUE_STYLE.get(key, ("#666666", "o"))
                 ax.errorbar(p["x"], p["y"], xerr=[[p["x"] - p["xlo"]], [p["xhi"] - p["x"]]],
                             yerr=[[p["y"] - p["ylo"]], [p["yhi"] - p["y"]]], fmt="none",
                             ecolor=col, elinewidth=1.1, alpha=0.6)
-                ax.scatter([p["x"]], [p["y"]], s=95, color=col if sig_both else "white",
-                           edgecolors=col if not sig_both else "black", zorder=4)
-                ax.annotate(get_label(p["ph"], p["cue"]), (p["x"], p["y"]), fontsize=8,
-                            color="#333", xytext=(5, 3), textcoords="offset points")
+                # fill = both CIs exclude zero; colour+shape = which cue
+                ax.scatter([p["x"]], [p["y"]], s=46, marker=mk,
+                           facecolors=col if sig_both else "white",
+                           edgecolors=col, linewidths=1.2, zorder=4)
             ax.set_xlim(xlo, xhi)
             ax.set_ylim(ylo, yhi)
             if r == 0 and cidx == 0:
                 ax.text(0.03, 0.97, "SUBSTITUTION\nsearch↓ think↑", transform=ax.transAxes,
-                        fontsize=8, color="#0571b0", fontweight="bold", va="top")
+                        fontsize=5.5, color="#0571b0", fontweight="bold", va="top")
                 ax.text(0.03, 0.03, "SUPPRESSION\nsearch↓ think↓", transform=ax.transAxes,
-                        fontsize=8, color="#ca0020", fontweight="bold", va="bottom")
-            ax.set_title(f"{MODEL_LABEL[m]} · {ds}", fontsize=11)
+                        fontsize=5.5, color="#ca0020", fontweight="bold", va="bottom")
+            ax.tick_params(labelsize=6)
+            ax.spines[["top", "right"]].set_visible(False)
             if cidx == 0:
-                ax.set_ylabel(f"Δ thinking tokens vs PLAIN {base_ph.upper()}")
-            if r == len(supp_datasets) - 1:
-                ax.set_xlabel(f"Δ search calls vs PLAIN {base_ph.upper()}")
-    fig.savefig(os.path.join(OUT, f"brief_suppression_{group_name}.png"))
+                ax.set_title(ds, fontsize=7.5)
+            if r == 0:
+                # Model name on the left of its row, so it cannot overprint a title.
+                ax.set_ylabel(f"{MODEL_LABEL[m]}\n$\\Delta$ thinking tokens", fontsize=6.5)
+            # x-label on the bottom row only, using THAT COLUMN's baseline phrasing.
+            # It previously used the last row's base_ph for every column, so the
+            # FRAMES column was labelled "vs PLAIN ORIG".
+            if cidx == N - 1:
+                ax.set_xlabel(f"$\\Delta$ search calls vs PLAIN {base_ph.upper()}", fontsize=6.5)
+    from matplotlib.lines import Line2D
+    handles = [Line2D([], [], ls="", marker=mk, markerfacecolor=col, markeredgecolor=col,
+                      markersize=5, label=cn.CUE_LABEL_SHORT[k])
+               for k, (col, mk) in SUPP_CUE_STYLE.items()]
+    handles.append(Line2D([], [], ls="", marker="o", markerfacecolor="white",
+                          markeredgecolor="#333", markersize=5, label="CI includes 0 (hollow)"))
+    fig.legend(handles=handles, loc="lower center", ncol=4, fontsize=6.5, frameon=False,
+               bbox_to_anchor=(0.5, -0.035))
+    for ext in ("pdf", "png"):
+        fig.savefig(os.path.join(OUT, f"brief_suppression_{group_name}.{ext}"),
+                    dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -541,7 +598,7 @@ def plot_all(group_name, MODEL_ORDER):
             ax.axvline(4.5, color="gray", linestyle="--", lw=1.2)
             ax.set_xticks(xb)
             ax.set_xticklabels(labels, rotation=25, ha="right", fontsize=8.5)
-            ax.set_title(f"{MODEL_LABEL[m]} · {ds}", fontsize=11)
+            ax.set_title(f"{MODEL_LABEL[m]} · {ds}", fontsize=7)
             if cidx == 0:
                 ax.set_ylabel(f"Δ search vs PLAIN {base_ph.upper()} (%)\n{ds}")
     fig.savefig(os.path.join(OUT, f"brief_search_bars_{group_name}.png"))
@@ -596,7 +653,7 @@ def plot_all(group_name, MODEL_ORDER):
             ax.axvline(4.5, color="gray", linestyle="--", lw=1.2)
             ax.set_xticks(xb)
             ax.set_xticklabels(labels, rotation=25, ha="right", fontsize=8.5)
-            ax.set_title(f"{MODEL_LABEL[m]} · {ds}", fontsize=11)
+            ax.set_title(f"{MODEL_LABEL[m]} · {ds}", fontsize=7)
             if cidx == 0:
                 ax.set_ylabel(f"Mean search calls (95% CI)\n{ds}")
     fig.suptitle("Average Search-Call Count by Cue (absolute, bootstrap 95% CI)", fontsize=13, fontweight="bold")
@@ -643,7 +700,8 @@ def plot_all(group_name, MODEL_ORDER):
             for xi, val, p in zip(xb, vals, pvals):
                 if np.isnan(val):
                     continue
-                off = 0.8 if val >= 0 else -0.8
+                off = label_offset(vals, 0.8)
+                off = off if val >= 0 else -off
                 ax.text(xi, val + off, f"{val:+.0f}{stars(p)}", ha="center",
                         va="bottom" if val >= 0 else "top", fontsize=8, color="#123")
             ax.axhline(0, color="#333", lw=0.8)
@@ -652,9 +710,9 @@ def plot_all(group_name, MODEL_ORDER):
             ax.axvline(4.5, color="gray", linestyle="--", lw=1.2)
             ax.set_xticks(xb)
             ax.set_xticklabels(labels, rotation=25, ha="right", fontsize=8.5)
-            ax.set_title(f"{MODEL_LABEL[m]} · {ds}", fontsize=11)
+            ax.set_title(f"{MODEL_LABEL[m]} · {ds}", fontsize=7)
             if cidx == 0:
-                ax.set_ylabel(f"Δ regex acc vs PLAIN {base_ph.upper()} (pp)\n{ds}")
+                ax.set_ylabel(f"Δ accuracy vs PLAIN {base_ph.upper()} (pp)\n{ds}")
     fig.savefig(os.path.join(OUT, f"brief_accuracy_{group_name}.png"))
     plt.close(fig)
 
@@ -687,13 +745,14 @@ def plot_all(group_name, MODEL_ORDER):
             xb = np.arange(len(labels))
             ax.axvspan(-0.5, 0.5, color="#9e9e9e", alpha=0.15)
             ax.bar(xb - w / 2, search_vals, w, color="#4daf4a", label="Δ Search (%)")
-            ax.bar(xb + w / 2, acc_vals, w, color="#377eb8", label="Δ Regex Acc (pp)")
+            ax.bar(xb + w / 2, acc_vals, w, color="#377eb8", label="Δ accuracy (pp)")
+            off = label_offset(search_vals + acc_vals, 2)
             for xi, s_val, a_val, s_p, a_p in zip(xb, search_vals, acc_vals, search_ps, acc_ps):
                 if not np.isnan(s_val):
-                    ax.text(xi - w / 2, s_val + (2 if s_val >= 0 else -2), f"{s_val:+.0f}{stars(s_p)}",
+                    ax.text(xi - w / 2, s_val + (off if s_val >= 0 else -off), f"{s_val:+.0f}{stars(s_p)}",
                             ha="center", va="bottom" if s_val >= 0 else "top", fontsize=7.5, color="#123")
                 if not np.isnan(a_val):
-                    ax.text(xi + w / 2, a_val + (2 if a_val >= 0 else -2), f"{a_val:+.0f}{stars(a_p)}",
+                    ax.text(xi + w / 2, a_val + (off if a_val >= 0 else -off), f"{a_val:+.0f}{stars(a_p)}",
                             ha="center", va="bottom" if a_val >= 0 else "top", fontsize=7.5, color="#123")
             ax.axhline(0, color="#333", lw=0.8)
             ax.axvline(0.5, color="gray", linestyle="--", lw=1.2)
@@ -701,7 +760,7 @@ def plot_all(group_name, MODEL_ORDER):
             ax.axvline(4.5, color="gray", linestyle="--", lw=1.2)
             ax.set_xticks(xb)
             ax.set_xticklabels(labels, rotation=25, ha="right", fontsize=8.5)
-            ax.set_title(f"{MODEL_LABEL[m]} · {ds}", fontsize=11)
+            ax.set_title(f"{MODEL_LABEL[m]} · {ds}", fontsize=7)
             if cidx == 0:
                 ax.set_ylabel(f"Δ vs PLAIN {base_ph.upper()}\n{ds}")
     fig.savefig(os.path.join(OUT, f"brief_combined_search_acc_{group_name}.png"))
@@ -736,7 +795,8 @@ def plot_all(group_name, MODEL_ORDER):
             for xi, val, p in zip(xb, vals, pvals):
                 if np.isnan(val):
                     continue
-                off = 1.0 if val >= 0 else -1.0
+                off = label_offset(vals, 1.0)
+                off = off if val >= 0 else -off
                 ax.text(xi, val + off, f"{val:+.0f}{stars(p)}", ha="center",
                         va="bottom" if val >= 0 else "top", fontsize=8, color="#123")
             ax.axhline(0, color="#333", lw=0.8)
@@ -745,7 +805,7 @@ def plot_all(group_name, MODEL_ORDER):
             ax.axvline(4.5, color="gray", linestyle="--", lw=1.2)
             ax.set_xticks(xb)
             ax.set_xticklabels(labels, rotation=25, ha="right", fontsize=8.5)
-            ax.set_title(f"{MODEL_LABEL[m]} · {ds}", fontsize=11)
+            ax.set_title(f"{MODEL_LABEL[m]} · {ds}", fontsize=7)
             if cidx == 0:
                 ax.set_ylabel(f"Δ zero-search vs PLAIN {base_ph.upper()} (pp)\n{ds}")
     fig.savefig(os.path.join(OUT, f"brief_zero_search_{group_name}.png"))

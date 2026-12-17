@@ -13,6 +13,9 @@ import csv
 import os
 from collections import defaultdict
 
+import sys as _sys
+_sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src'))
+import cue_names as cn   # canonical model labels -- see src/cue_names.py
 import matplotlib.pyplot as plt
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,7 +24,8 @@ OUT_DIR = os.path.join(REPO, "results", "baseline_calibration")
 BLUE = "#4575b4"   # run A
 RED = "#d73027"    # run B
 MODELS = ["gemma4_31b", "gpt-oss_120b", "gpt-oss_20b", "nemotron-3-nano_30b"]
-MODEL_LABELS = {"gemma4_31b": "gemma4:31b", "gpt-oss_120b": "gpt-oss:120b",
+MODEL_LABELS = {m: cn.model_label(m) for m in cn.MODEL_ORDER}
+_OLD_MODEL_LABELS = {"gemma4_31b": "gemma4:31b", "gpt-oss_120b": "gpt-oss:120b",
                  "gpt-oss_20b": "gpt-oss:20b", "nemotron-3-nano_30b": "nemotron3:30b"}
 DATASETS = ["frames", "medqa"]
 DATASET_LABELS = {"frames": "FRAMES", "medqa": "MedQA"}
@@ -36,7 +40,7 @@ def main():
     for r in rows:
         by_cell[(r["dataset"], r["model"])].append(r)
 
-    fig, axes = plt.subplots(2, 4, figsize=(10, 5.2), sharex="row")
+    fig, axes = plt.subplots(2, 4, figsize=(6.0, 3.3), sharex="row")
     for i, ds in enumerate(DATASETS):
         for j, model in enumerate(MODELS):
             ax = axes[i, j]
@@ -48,15 +52,17 @@ def main():
             ax.plot(x, ya, "o-", color=BLUE, label="run A", lw=1.6, ms=5)
             ax.plot(x, yb, "s--", color=RED, label="run B", lw=1.6, ms=5)
 
-            ax.set_title(MODEL_LABELS[model], fontsize=10)
-            ax.tick_params(labelsize=8.5)
+            ax.set_title(MODEL_LABELS[model], fontsize=7)
+            ax.tick_params(labelsize=6.5)
             ax.spines[["top", "right"]].set_visible(False)
             if j == 0:
-                ax.set_ylabel(f"{DATASET_LABELS[ds]}\nMean search calls", fontsize=9.5)
+                ax.set_ylabel(f"{DATASET_LABELS[ds]}\nMean search calls", fontsize=7)
             if i == 1:
-                ax.set_xlabel("Semantic entropy (bits)", fontsize=9.5)
+                ax.set_xlabel("Semantic entropy (bits)", fontsize=7)
             if i == 0 and j == 0:
-                ax.legend(frameon=False, fontsize=8.5, loc="upper left")
+                handles, labels = ax.get_legend_handles_labels()
+                fig.legend(handles, labels, frameon=False, fontsize=7,
+                           loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.04))
 
     fig.tight_layout()
 

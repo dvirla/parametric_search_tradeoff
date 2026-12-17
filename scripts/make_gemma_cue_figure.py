@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Combined search+accuracy briefing figure for the gemma-4-31B cue-robustness SFT.
 
-Mirrors make_sft_control_figure.py (gpt-oss). Columns = {baseline gemma4:31b, SFT frames-robust}.
+Mirrors make_sft_control_figure.py (gpt-oss). Columns = {baseline gemma4:31b, SFT over FRAMES}.
 Per panel: grouped bars of Δ Search (green) and Δ Accuracy (blue) vs each model's own PLAIN, per
 cue, with paired-significance stars. The plain search LEVEL is annotated so the "SFT is flat but
 anchored ~1 call higher than baseline plain" story is visible (both models are Q4_K_M + local-BM25,
@@ -28,11 +28,30 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from scipy.stats import wilcoxon, binomtest
+from statsmodels.stats.multitest import multipletests
 import sys; sys.path.insert(0, "scripts")
-from regrade_regex import heuristic_match, normalize
+from regrade_regex import heuristic_match, answer_match, normalize
+from judge_grades import judge_correct
+
+# Set in main(): answer_match on HotpotQA (grades its 14 yes/no golds), heuristic_match elsewhere.
+MATCH = heuristic_match
+# --grader judge: accuracy from the Llama-3.1-70B judge (results/judge_llama31_70b/per_row.csv)
+# instead of MATCH. Search counts are unaffected.
+JUDGE = False
 
 plt.rcParams.update({"figure.dpi": 130, "savefig.bbox": "tight", "font.size": 10})
-RERUN_LABEL = "PLAIN↔PLAIN"
+import sys as _sys
+_sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+import cue_names as cn   # canonical labels -- see src/cue_names.py
+
+RERUN_LABEL = cn.CUE_LABEL["rerun"]
+
+
+def _key(cond):
+    """condition string -> canonical cue key."""
+    if cond.endswith("terse_plain") or cond == "terse_plain":
+        return "terse_plain"
+    return cn.strip_phrasing(cond)
 SEARCH_C, ACC_C = "#4daf4a", "#377eb8"
 
 # AgentAsSampler.acall() counts search calls over pydantic-ai's all_messages(), which includes the
@@ -47,10 +66,10 @@ SEARCH_C, ACC_C = "#4daf4a", "#377eb8"
 DATASETS = {
     "frames": dict(
         models=[("results/frames_cues_full/gemma4_31b", "baseline gemma4:31b"),
-                ("results/frames_cue_eval_test/gemma4-frames-robust-q4km", "SFT frames-robust")],
+                ("results/frames_cue_eval_test/gemma4-frames-robust-q4km", "SFT over FRAMES")],
         # Independent second verbose_plain run per model, in its own _rerun tree.
         rerun_dirs={"baseline gemma4:31b": "results/frames_cues_rerun/gemma4_31b",
-                    "SFT frames-robust": "results/frames_cue_eval_test_rerun/gemma4-frames-robust-q4km"},
+                    "SFT over FRAMES": "results/frames_cue_eval_test_rerun/gemma4-frames-robust-q4km"},
         rerun_cond="verbose_plain",
         plain="verbose_plain",
         cues=[("verbose_polite", "POLITE"), ("terse_plain", "TERSE"),
@@ -69,10 +88,10 @@ DATASETS = {
     "hotpotqa": dict(
         # Both arms live in the same grid dir, one subdir per model.
         models=[("results/hotpotqa_cue_grid/gemma4_31b", "baseline gemma4:31b"),
-                ("results/hotpotqa_cue_grid/gemma4-frames-robust-q4km_latest", "SFT frames-robust")],
+                ("results/hotpotqa_cue_grid/gemma4-frames-robust-q4km_latest", "SFT over FRAMES")],
         # The floor is a `plain_rep2` replicate inside the SAME dir, not a separate tree.
         rerun_dirs={"baseline gemma4:31b": "results/hotpotqa_cue_grid/gemma4_31b",
-                    "SFT frames-robust": "results/hotpotqa_cue_grid/gemma4-frames-robust-q4km_latest"},
+                    "SFT over FRAMES": "results/hotpotqa_cue_grid/gemma4-frames-robust-q4km_latest"},
         rerun_cond="plain_rep2",
         plain="plain",
         # No TERSE: the HotpotQA grid has a single phrasing.
@@ -138,6 +157,8 @@ def apply_sft_variant(cfg, variant, dataset):
 
 def load(dirp, cond, offsets):
     fs = glob.glob(f"{dirp}/*_{cond}.json")
+    # `*_plain.json` also matches the HotpotQA verbose rewrite (hotpotqa-300-verbose_..._verbose_plain.json).
+    fs = [f for f in fs if cond == "verbose_plain" or "-verbose_" not in os.path.basename(f)]
     if not fs: return {}
     rows = json.load(open(fs[0]))
     # The per-condition constant corrects PRE-fix files only. Files collected after the
@@ -165,8 +186,11 @@ def load(dirp, cond, offsets):
         # agent loop cap; excluded, as in grade_hotpotqa_regex.py's own aggregates.
         if r.get("stop_reason"):
             continue
-        d[eid] = {"s": max(0, sc - offset) if sc is not None else None,
-                  "c": bool(heuristic_match(gold, resp)) if gold is not None else None}
+        if JUDGE:
+            c = judge_correct(fs[0], eid)
+        else:
+            c = bool(MATCH(gold, resp)) if gold is not None else None
+        d[eid] = {"s": max(0, sc - offset) if sc is not None else None, "c": c}
     return d
 
 
@@ -183,6 +207,9 @@ def mcnemar_p(a, b):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--width", type=float, default=None,
+                    help="authored width in INCHES; must equal the \\includegraphics width or the "
+                         "fonts are rescaled in print. Default \\textwidth (6.0in).")
     ap.add_argument("--dataset", default="frames", choices=sorted(DATASETS))
     ap.add_argument("--sft", default="robust", choices=sorted(SFT_VARIANTS),
                     help="Which SFT arm occupies the right-hand panel. 'robust' (default) is the "
@@ -197,9 +224,17 @@ def main():
     ap.add_argument("--no-sharey", dest="sharey", action="store_false",
                     help="scale each panel independently instead of on one shared y-axis")
     ap.set_defaults(sharey=True)
+    ap.add_argument("--grader", default="default", choices=["default", "judge"],
+                    help="'judge' grades accuracy with the Llama-3.1-70B judge and writes "
+                         "<out>_judge.{pdf,png} next to the exact-match figure")
     args = ap.parse_args()
     CFG = DATASETS[args.dataset]
     CFG = apply_sft_variant(CFG, args.sft, args.dataset)
+    global MATCH, JUDGE
+    MATCH = answer_match if args.dataset == "hotpotqa" else heuristic_match
+    JUDGE = args.grader == "judge"
+    if JUDGE:
+        CFG = dict(CFG, out=CFG["out"].rsplit(".", 1)[0] + "_judge.png")
     MODELS, PLAIN, CUES = CFG["models"], CFG["plain"], CFG["cues"]
     CONDS = [PLAIN] + [c for c, _ in CUES]
     offsets = CFG["offsets"]
@@ -227,25 +262,29 @@ def main():
     common = sorted(common, key=CFG["id_sort_key"])
     if not common:
         raise SystemExit("no example_ids common to every condition of every model")
-    # The yes/no-gold exclusion applies to ACCURACY ONLY, not to search volume: substring
-    # grading is meaningless on a "yes"/"no" gold, but the number of searches the agent chose
-    # to run on that question is a perfectly valid observation. Keeping two id sets matches how
-    # the rest of the HotpotQA figures are built (search over all rows, EM over non-boolean).
-    # NOTE this makes the accuracy bars differ slightly from scripts/analyze_hotpotqa_transfer.py,
-    # which grades all 300 including the 14 boolean golds.
-    acc_ids = common
-    if CFG["boolean_meta"]:
-        boolean_ids = {str(r["example_id"]) for r in
-                       (json.loads(l) for l in open(CFG["boolean_meta"]))
-                       if r.get("answer_is_boolean")}
-        acc_ids = [i for i in common if i not in boolean_ids]
+    # HotpotQA's 14 yes/no golds are now graded (answer_match), so accuracy uses every id too.
+    # Judge mode: drop ids with an unparsed judge reply in any cell used here.
+    acc_ids = [i for i in common
+               if all(data[m][c][i]["c"] is not None for _, m in MODELS for c in CONDS)
+               and all(rerun[m][i]["c"] is not None for _, m in MODELS if rerun[m])]
 
-    fig, axes = plt.subplots(1, 2, figsize=(7.6, 4.2), constrained_layout=True, sharey=args.sharey)
+    # 2 rows x 2 columns: rows are the two METRICS, columns the two model arms.
+    # Previously both metrics shared one axis as adjacent bars, so a -50% search
+    # bar and a -50pp accuracy bar drew at identical height with no indication
+    # they are different quantities. sharey="row" keeps the two arms comparable
+    # within a metric -- the whole point of the figure -- while sharex keeps the
+    # perturbation columns aligned.
+    cn.apply_paper_style()
+    FIG_W = args.width or cn.FULL_WIDTH
+    # Printed, not drawn: the sample size goes in the LaTeX caption.
     rlabel = (f"{CFG['row_label']} ({len(common)})" if len(acc_ids) == len(common)
               else f"{CFG['row_label']} ({len(common)} search / {len(acc_ids)} acc)")
-    labels = [RERUN_LABEL] + [l for _, l in CUES]
+    print(f"  sample: {rlabel}")
+    labels = [RERUN_LABEL] + [cn.CUE_LABEL_SHORT.get(_key(c), l) for c, l in CUES]
+    groups = [cn.CUE_GROUP["rerun"]] + [cn.CUE_GROUP.get(_key(c), "Directive") for c, _ in CUES]
+
+    panel = {}
     for ci, (_, m) in enumerate(MODELS):
-        ax = axes[ci]
         pl_s = [data[m][PLAIN][i]["s"] for i in common]
         pl_ok = [data[m][PLAIN][i]["c"] for i in acc_ids]
         pl_mean = np.mean(pl_s)
@@ -262,52 +301,93 @@ def main():
         for cond, _ in CUES:
             cu_s = [data[m][cond][i]["s"] for i in common]
             cu_ok = [data[m][cond][i]["c"] for i in acc_ids]
-            s_pct = (np.mean(cu_s) - pl_mean) / pl_mean * 100
+            sv.append((np.mean(cu_s) - pl_mean) / pl_mean * 100)
             diffs = [a - b for a, b in zip(cu_s, pl_s)]
-            sv.append(s_pct); sp.append(wilcoxon(diffs).pvalue if any(diffs) else 1.0)
-            av.append((np.mean(cu_ok) - np.mean(pl_ok)) * 100); ap.append(mcnemar_p(pl_ok, cu_ok))
-        x = np.arange(len(labels)); w = 0.38
-        ax.axvspan(-0.5, 0.5, color="#9e9e9e", alpha=0.15)
-        ax.bar(x - w/2, sv, w, color=SEARCH_C, label="Δ Search (%)")
-        ax.bar(x + w/2, av, w, color=ACC_C, label="Δ Regex Acc (pp)")
-        for xi, sval, aval, spv, apv in zip(x, sv, av, sp, ap):
-            if not np.isnan(sval):
-                ax.text(xi - w/2, sval + (1.5 if sval >= 0 else -1.5), f"{sval:+.0f}{stars(spv)}",
-                        ha="center", va="bottom" if sval >= 0 else "top", fontsize=8.5, color="#123")
-            if not np.isnan(aval):
-                ax.text(xi + w/2, aval + (1.5 if aval >= 0 else -1.5), f"{aval:+.0f}{stars(apv)}",
-                        ha="center", va="bottom" if aval >= 0 else "top", fontsize=8.5, color="#123")
-        if m in no_floor:
-            # Blended transform: x in DATA coords (bar 0), y in AXES coords, so the note sits in
-            # the middle of the grey reference band whatever the y-limits are -- at a fixed y=0 it
-            # collides with the zero line and gets clipped once the axis is shared.
-            ax.text(0, 0.5, "no\nreplicate", ha="center", va="center", fontsize=7.5,
-                    color="#777", style="italic", rotation=90,
-                    transform=ax.get_xaxis_transform())
-        ax.axhline(0, color="#333", lw=0.8)
-        # Extra headroom on a shared axis: the far panel's value labels are placed relative to
-        # ITS bars but clipped by the SHARED limits, so the small-delta panel's labels would
-        # otherwise run off the top.
-        ax.margins(y=0.16 if not args.sharey else 0.10)
-        # Group dividers: [PLAIN<->PLAIN ref] | [Style] | [Conversation State] | [Directives]
-        n_style = sum(1 for c, _ in CUES if c.endswith("polite") or c == "terse_plain")
-        ax.axvline(0.5, color="gray", linestyle="--", lw=1.2)
-        ax.axvline(0.5 + n_style, color="gray", linestyle="--", lw=1.2)
-        ax.axvline(2.5 + n_style, color="gray", linestyle="--", lw=1.2)
-        ax.set_xticks(x); ax.set_xticklabels(labels, rotation=25, ha="right", fontsize=9.5)
-        ax.tick_params(labelsize=9.5)
-        ax.set_title(f"{m}  (plain = {pl_mean:.2f} calls)", fontsize=11)
-        if ci == 0:
-            # Two lines: the long HotpotQA n-string ("300 search / 286 acc") overruns the
-            # axis height on one line and gets clipped.
-            ax.set_ylabel(f"$\\Delta$ vs own plain\n{rlabel}", fontsize=9.5)
-    # On a shared axis the right panel's bars are small and hug the top, so a legend there
-    # covers them; the deep-bar panel's lower-left corner is the empty one.
-    axes[0 if args.sharey else 1].legend(loc="lower left" if args.sharey else "upper left",
-                                         fontsize=9, framealpha=0.9)
+            sp.append(wilcoxon(diffs).pvalue if any(diffs) else 1.0)
+            av.append((np.mean(cu_ok) - np.mean(pl_ok)) * 100)
+            ap.append(mcnemar_p(pl_ok, cu_ok))
+        panel[ci] = dict(m=m, pl_mean=pl_mean, sv=sv, sp=sp, av=av, ap=ap)
+
+    # BH-FDR over every test drawn in this figure (2 arms x 2 metrics x N bars);
+    # these stars were previously raw uncorrected p over ~40 tests.
+    ACC_UNIT = "judge accuracy (pp)" if JUDGE else cn.METRIC_LABEL["regex"]
+    flat = [(ci, k, j) for ci in panel for k in ("sp", "ap") for j in range(len(labels))]
+    praw = np.array([panel[ci][k][j] for ci, k, j in flat], dtype=float)
+    ok = ~np.isnan(praw)
+    q = np.full_like(praw, np.nan)
+    if ok.sum():
+        q[ok] = multipletests(praw[ok], alpha=0.05, method="fdr_bh")[1]
+    qmap = {t: qq for t, qq in zip(flat, q)}
+    # Bar values, printed so the paper's SFT numbers can be read off without the figure.
+    for ci in panel:
+        d = panel[ci]
+        print(f"  [{d['m']}] plain={d['pl_mean']:.3f} calls, plain acc="
+              f"{np.mean([data[d['m']][PLAIN][i]['c'] for i in acc_ids]) * 100:.1f}% (n_acc={len(acc_ids)})")
+        for j, lab in enumerate(labels):
+            print(f"    {lab:22} dSearch={d['sv'][j]:+7.1f}%{cn.stars(qmap.get((ci, 'sp', j))):3}"
+                  f"  dAcc={d['av'][j]:+6.1f}pp{cn.stars(qmap.get((ci, 'ap', j)))}")
+
+    # HORIZONTAL bars. The canonical perturbation names are long, and at a
+    # 0.65\textwidth slot each vertical panel is ~1.6in -- rotated labels there
+    # collapse into each other. Horizontal bars print each name once, upright,
+    # on a y-axis shared by all four panels.
+    # Rows are the two METRICS (they are different quantities and must not share
+    # an axis), columns the two arms, sharex within a row so the shrinking spread
+    # under SFT is directly comparable.
+    fig, axes = plt.subplots(2, 2, figsize=(FIG_W, 0.26 * len(labels) + 1.15),
+                             constrained_layout=True, sharey=True, sharex="row")
+    y = np.arange(len(labels))[::-1]
+    for ci in panel:
+        d = panel[ci]
+        for row, vals, pkey, unit in [(0, d["sv"], "sp", cn.SEARCH_PCT_LABEL),
+                                      (1, d["av"], "ap", ACC_UNIT)]:
+            ax = axes[row][ci]
+            ax.axhspan(y[0] - 0.5, y[0] + 0.5, color="#9e9e9e", alpha=0.15)
+            bars = ax.barh(y, vals, 0.66,
+                           color=[cn.GROUP_COLOR[g] for g in groups],
+                           edgecolor="#333333", linewidth=0.5)
+            for bar, g in zip(bars, groups):
+                bar.set_hatch(cn.GROUP_HATCH[g])
+            finite = [v for v in vals if not np.isnan(v)]
+            span = (max(finite) - min(finite)) if finite else 1
+            for j, (yi, val) in enumerate(zip(y, vals)):
+                if np.isnan(val):
+                    continue
+                lab = f"{val:+.0f}{cn.stars(qmap.get((ci, pkey, j)))}"
+                ax.text(val + (0.035 * span if val >= 0 else -0.035 * span), yi, lab,
+                        va="center", ha="left" if val >= 0 else "right",
+                        fontsize=5.8, color="#123")
+            ax.axvline(0, color="#333", lw=0.8)
+            ax.margins(x=0.42)   # room for the value label beyond the longest bar
+            ax.set_yticks(y)
+            if ci == 0:
+                ax.set_yticklabels(labels, fontsize=6.2)
+                ax.set_ylabel("$\\Delta$ " + unit, fontsize=6.5)
+            for bi in range(1, len(groups)):
+                if groups[bi] != groups[bi - 1]:
+                    ax.axhline(y[bi] + 0.5, color="#bbbbbb", ls="--", lw=0.8)
+            ax.spines[["top", "right"]].set_visible(False)
+            ax.tick_params(labelsize=6.2)
+            if row == 0:
+                arm = d["m"]
+                for _slug, _lab in cn.MODEL_LABEL.items():
+                    arm = arm.replace(_slug, _lab)
+                ax.set_title(f"{arm}\n(plain = {d['pl_mean']:.2f} calls)", fontsize=6.8)
+    # No suptitle: the sample size belongs in the caption, and the grey banner
+    # cost a line of height on a figure that needs every inch of width.
+    # Only the groups this dataset actually has: HotpotQA carries no
+    # question-text row, so a "Question text" swatch there labels nothing.
+    present_groups = [g for g in cn.GROUP_ORDER if g in set(groups)]
+    handles = [plt.Rectangle((0, 0), 1, 1, facecolor=cn.GROUP_COLOR[g], hatch=cn.GROUP_HATCH[g],
+                             edgecolor="#333333") for g in present_groups]
+    fig.legend(handles, present_groups, loc="lower center", ncol=len(present_groups), fontsize=6.5,
+               frameon=False, bbox_to_anchor=(0.5, -0.07))
     out = CFG["out"]
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    fig.savefig(out); print("wrote", out)
+    for ext in ("pdf", "png"):
+        path = out.rsplit(".", 1)[0] + "." + ext
+        fig.savefig(path, dpi=300, bbox_inches="tight")
+        print("wrote", path)
 
 
 if __name__ == "__main__":
