@@ -41,3 +41,24 @@ wants runs on REMOTES, not the local machine — finished on Athena as a GPU-fre
 (`--qos=4h_0g --gres=none --mem=16G`; the job file's 32G default violates that QoS). Raw mean
 search terse->verbose is small/mixed (e.g. nemotron-nano 1.50->2.12, gpt-oss:20b 2.13->2.63,
 gemma4:31b 2.14->1.85); no significance test run yet.
+
+**Analysis wired in 2026-09-29.** User: ollama-version differences are negligible (drop that
+caveat). grade_hotpotqa_regex.py now globs `hotpotqa-300-verbose_*` too; cue_names has
+`verbose_plain` = VERBOSE REWRITE (Question text group, phrasing tag `cn.VERBOSE_REWRITE`, NOT
+"verbose" which is FRAMES' baseline). Aggregate HotpotQA panel: VERBOSE REWRITE +6% search,
++1.1pp EM, n=11, not significant; all other bars byte-identical to before.
+**Pitfalls fixed:** (1) scripts that do `strip_phrasing(run_name)` turn verbose_plain into
+`plain` and double the baseline — filter it out with plain_rep2; (2) `glob("*_plain.json")` in a
+HotpotQA model dir now also matches `..._verbose_plain.json` and fs[0] may pick it.
+
+**Gemini full cue grid launched 2026-09-29** (user request): both Gemini models x the 8 other
+cues + plain_rep2 on original hotpotqa-300, Athena jobs 164650-164667 (4h_0g, gres=none, 16G,
+4 workers; QoS caps 10 running). Results on Athena under results/hotpotqa_cue_grid/gemini*/ —
+sync back, rerun grade_hotpotqa_regex.py + both figure scripts, and drop the "Gemini only in
+VERBOSE REWRITE bar / 9-model cue bars" wording in make_aggregate_cue_tradeoff_figure.py.
+
+**Gemini grid DONE + folded in 2026-09-29.** All 18 jobs 300/300; HotpotQA panel is now the full
+11-model roster. **Pitfall:** grade_hotpotqa_regex.py's file_is_legacy() heuristic (min>=1 =>
+pre-fix) misfires on models that ALWAYS search — both Geminis have 0/300 zero-search rows even on
+plain, so it double-subtracted the searchmulti history call. Fixed with KNOWN_POST_FIX_MODELS;
+any future always-searching model run post-fix must be added there.

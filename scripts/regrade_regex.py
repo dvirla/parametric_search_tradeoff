@@ -146,13 +146,30 @@ def normalize(text: str) -> str:
     return text
 
 
+_YESNO_RE = re.compile(r"\b(yes|no)\b")
+
+
+def boolean_match(gold: str, response: str) -> bool:
+    """For a yes/no gold: the FIRST standalone yes/no token in the response must equal it.
+    Substring matching is meaningless here -- "no" occurs inside ordinary prose constantly."""
+    m = _YESNO_RE.search(normalize(response))
+    return bool(m) and m.group(1) == normalize(gold)
+
+
 def heuristic_match(gold: str, response: str) -> bool:
-    """Gold answer string appears explicitly in the response (normalized substring)."""
+    """Gold answer string appears explicitly in the response (normalized substring).
+    Yes/no golds (2 on FRAMES, 14 on HotpotQA, none on MedQA) use boolean_match instead."""
     g = normalize(gold)
     r = normalize(response)
     if not g:
         return False
+    if g in ("yes", "no"):
+        return boolean_match(gold, response)
     return g in r
+
+
+# Kept as an alias: heuristic_match itself now handles yes/no golds.
+answer_match = heuristic_match
 
 
 def relaxed_match(gold: str, response: str) -> bool:
@@ -167,6 +184,8 @@ def relaxed_match(gold: str, response: str) -> bool:
     "of", "dna"} and matches a response that mentions all four words anywhere,
     in any order.
     """
+    if normalize(gold) in ("yes", "no"):
+        return boolean_match(gold, response)
     g_words = set(normalize(gold).split())
     r_words = set(normalize(response).split())
     if not g_words:

@@ -17,8 +17,8 @@ THREE GRADERS, reported separately:
                substring matching is meaningless: "no" occurs inside ordinary prose constantly,
                so `strict` scores them almost arbitrarily. These rows instead match on the FIRST
                standalone yes/no token in the response, and are reported as their own segment.
-               Headline accuracy is quoted over NON-boolean rows; the boolean segment is shown
-               beside it rather than folded in.
+               `strict` and `relaxed` use this rule on those rows, so headline accuracy covers
+               all 300 questions; the boolean segment is still shown on its own as well.
 
 KNOWN BIAS, state it when reporting: substring/word-subset grading rewards VERBOSITY — a longer
 answer has more chances to contain the gold string, and can also "match" while explicitly
@@ -52,14 +52,19 @@ from collections import defaultdict
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
-from scripts.regrade_regex import normalize, heuristic_match, relaxed_match  # noqa: E402
+from scripts.regrade_regex import normalize, heuristic_match, relaxed_match, boolean_match  # noqa: E402
 from src.services.common import normalize_response  # noqa: E402
 
 # Longest-first so "confident_parametric" is not shadowed by a shorter name.
-KNOWN_CUES = ["confident_parametric", "searchmulti", "multiturn", "elaborate",
+# `verbose_plain` must precede `plain`: the suffix match would otherwise read it as `plain`.
+KNOWN_CUES = ["verbose_plain", "confident_parametric", "searchmulti", "multiturn", "elaborate",
               "natural", "polite", "direct", "query", "plain"]
 
-_YESNO_RE = re.compile(r"\b(yes|no)\b")
+# Question-text paraphrase sets paired with a tier by example_id. Their runs live in the same
+# per-model dirs under a different dataset prefix (hotpotqa-300-verbose_baseline_<model>_verbose_plain.json),
+# so they are globbed alongside the tier's own files and graded against the same subset metadata.
+PARAPHRASE_SUFFIXES = ["-verbose"]
+
 
 # Search calls contributed by a condition's injected conversation HISTORY, which older runs
 # wrongly counted as searches the model chose to make. `AgentAsSampler.acall` passes the history
@@ -72,6 +77,13 @@ _YESNO_RE = re.compile(r"\b(yes|no)\b")
 # with 0.0% zero-search rows, while plain has 0.3-17% zero-search rows.
 # The chit-chat history (multiturn) has 0 tool calls and needs no correction.
 HISTORY_SEARCH_OFFSET = {"searchmulti": 1}
+
+# Model dirs whose history-cue runs were collected AFTER the agent_sampler fix (f0e71ec,
+# 2026-09-05) but that file_is_legacy() cannot recognise as such: both Gemini models search on
+# every question even under `plain` (0/300 zero-search rows), so a post-fix searchmulti file has
+# min >= 1 too and the heuristic would subtract the history call a second time. Their HotpotQA
+# grid ran 2026-09-29 from a post-fix checkout.
+KNOWN_POST_FIX_MODELS = {"gemini-3.1-pro-preview", "gemini-3.5-flash"}
 
 
 def history_offset_for(run_name: str) -> int:
@@ -128,12 +140,6 @@ def parse_run_name(stem: str, dataset: str, agent: str) -> str | None:
     return None
 
 
-def boolean_match(gold: str, response: str) -> bool:
-    """First standalone yes/no token in the response must equal the gold."""
-    m = _YESNO_RE.search(normalize(response))
-    return bool(m) and m.group(1) == normalize(gold)
-
-
 def main():
     args = setup_args()
     subset = args.subset_file or f"data/{args.dataset.replace('-', '_')}.jsonl"
@@ -148,8 +154,10 @@ def main():
     out_dir = args.output_dir or f"{args.results_root.rstrip('/')}_regex"
     os.makedirs(out_dir, exist_ok=True)
 
+    datasets = [args.dataset] + [args.dataset + sfx for sfx in PARAPHRASE_SUFFIXES]
     pattern = os.path.join(args.results_root, "*", f"{args.dataset}_{args.agent_type}_*.json")
-    paths = sorted(glob.glob(pattern))
+    paths = sorted(p for ds in datasets
+                   for p in glob.glob(os.path.join(args.results_root, "*", f"{ds}_{args.agent_type}_*.json")))
     # Skip directories parked aside by hand (e.g. "<model>.athena-superseded-<date>", "*.bak"):
     # they hold real result files but are NOT a model and must not appear as a row.
     skipped = [p for p in paths if re.search(r"superseded|\.bak", os.path.dirname(p))]
@@ -163,7 +171,9 @@ def main():
     per_row = []
     for path in paths:
         model = os.path.basename(os.path.dirname(path))
-        run_name = parse_run_name(os.path.basename(path)[:-len(".json")], args.dataset, args.agent_type)
+        stem = os.path.basename(path)[:-len(".json")]
+        run_name = next((rn for ds in sorted(datasets, key=len, reverse=True)
+                         if (rn := parse_run_name(stem, ds, args.agent_type)) is not None), None)
         if run_name is None:
             print(f"  [skip] unparseable: {os.path.basename(path)}")
             continue
@@ -174,7 +184,7 @@ def main():
             continue
         # Decide ONCE per file whether the mocked-history constant applies (see file_is_legacy).
         const = history_offset_for(run_name)
-        legacy_offset = const if file_is_legacy(rows, const) else 0
+        legacy_offset = const if (model not in KNOWN_POST_FIX_MODELS and file_is_legacy(rows, const)) else 0
         if const and not legacy_offset:
             print(f"  [offset] {model}/{run_name}: post-fix file, NOT applying -{const}")
         for row in rows:
@@ -184,7 +194,9 @@ def main():
             ex_id = row.get("example_id")
             info = meta.get(ex_id, {})
             is_bool = bool(info.get("answer_is_boolean", normalize(gold) in ("yes", "no")))
-            strict = heuristic_match(gold, resp)
+            # Yes/no golds are graded by the first standalone yes/no token, everything else by
+            # normalized substring, so all 300 questions count toward accuracy.
+            strict = boolean_match(gold, resp) if is_bool else heuristic_match(gold, resp)
             raw_sc = row.get("sampler_search_calls")
             # Prefer the value the runner itself recorded once the source fix landed; fall back
             # to the known per-condition constant for rows collected before it.
@@ -201,7 +213,7 @@ def main():
                 "search_calls_raw": raw_sc,
                 "history_search_calls": offset,
                 "strict": int(strict),
-                "relaxed": int(strict or relaxed_match(gold, resp)),
+                "relaxed": int(strict if is_bool else (strict or relaxed_match(gold, resp))),
                 "boolean": int(boolean_match(gold, resp)) if is_bool else "",
             })
 
@@ -236,6 +248,7 @@ def main():
                                           if r["model"] == model and r["run_name"] == run_name
                                           and r["stop_reason"]),
             "n_nonbool": len(nb), "n_bool": len(bo),
+            "strict_all": round(sum(r["strict"] for r in rs) / len(rs), 4) if rs else "",
             "strict_nonbool": round(sum(r["strict"] for r in nb) / len(nb), 4) if nb else "",
             "relaxed_nonbool": round(sum(r["relaxed"] for r in nb) / len(nb), 4) if nb else "",
             "boolean_acc": round(sum(r["boolean"] for r in bo) / len(bo), 4) if bo else "",
