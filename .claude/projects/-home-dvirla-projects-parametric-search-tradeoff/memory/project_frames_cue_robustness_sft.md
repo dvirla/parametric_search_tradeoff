@@ -174,6 +174,24 @@ drops the 14 yes/no golds from EM (search still over all 300), so its accuracy b
 (natural, elaborate, polite, direct, query) and **3 were NOT** (confident_parametric, multiturn,
 searchmulti) — so one run measures new-dataset AND new-cue generalization.
 
+**SUPERSEDED CHECKPOINT — the table below is NOT what the paper reports.** These numbers are the
+pre-resolution checkpoint (`plain` = 2.41 calls / **0.0% zero-search** — it always searched, the
+[[project_gemma_sft_gguf_eog_defect]] arm). Its 2.8% seen-cue flatness is partly ceiling
+compression: a policy that searches on 100% of questions has no extensive margin left for a cue to
+move. The paper uses the **resolved** checkpoint (`gemma4-frames-resolved-q4km`), measured by
+`scripts/report_resolved_sft_paper_metric.py` off `results/hotpotqa_cue_grid_regex/per_row.csv`:
+
+| HotpotQA, resolved ckpt | baseline | SFT (resolved) |
+|---|---|---|
+| plain / zero-search | 2.14 calls / 6.0% | 2.17 calls / 2.7% |
+| SEEN cues mean\|Δ\| / #sig | 0.57 calls (26.5%) / 4 of 5 | 0.14 calls (**6.4%**) / 1 of 5 |
+| UNSEEN cues | 0.90 calls (42.3%) / 3 of 3 | 0.64 calls (**29.7%**) / 2 of 3 |
+| plain accuracy | 81.0% | 80.0% |
+
+Matched plain levels (2.14 vs 2.17, +1.4%) are what make the resolved HotpotQA arm the clean one —
+the relative MADs cannot be denominator artifacts. FRAMES in-domain is the weaker arm: plain rises
+4.85→5.50 calls, zero-search falls 12.7%→2.0%, and plain accuracy drops 54.9%→51.0%.
+
 | Δsearch vs own plain | baseline | SFT |
 |---|---|---|
 | plain / zero-search | 2.14 calls / 6.0% | 2.41 / 0.0% |

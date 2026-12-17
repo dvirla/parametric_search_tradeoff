@@ -128,8 +128,9 @@ def floors():
     test = set(map(str, json.load(open(TEST_IDS))))
 
     def one(tag, d1, d2, c1, c2, restrict):
-        a = glob.glob(os.path.join(d1, f"*_{c1}.json"))
-        b = glob.glob(os.path.join(d2, f"*_{c2}.json"))
+        # `*_plain.json` also matches the HotpotQA verbose rewrite (hotpotqa-300-verbose_..._verbose_plain.json).
+        a = [f for f in glob.glob(os.path.join(d1, f"*_{c1}.json")) if c1 == "verbose_plain" or "-verbose_" not in os.path.basename(f)]
+        b = [f for f in glob.glob(os.path.join(d2, f"*_{c2}.json")) if c2 == "verbose_plain" or "-verbose_" not in os.path.basename(f)]
         if not a or not b:
             print(f"  {tag:<34} (missing)"); return
         A = {str(r["example_id"]): (r.get("sampler_search_calls") or 0) for r in json.load(open(a[0]))}

@@ -227,6 +227,8 @@ def section_floor():
 
     def rows_of(path, cond, key="sampler_search_calls"):
         fps = glob.glob(os.path.join(path, f"*_{cond}.json"))
+        # `*_plain.json` also matches the HotpotQA verbose rewrite (hotpotqa-300-verbose_..._verbose_plain.json).
+        fps = [f for f in fps if cond == "verbose_plain" or "-verbose_" not in os.path.basename(f)]
         if not fps:
             return None
         return {str(r["example_id"]): r for r in json.load(open(fps[0]))}

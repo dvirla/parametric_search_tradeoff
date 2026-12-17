@@ -205,6 +205,8 @@ def join_and_extract(cfg) -> pd.DataFrame:
 
         results_by_prob = {}
         for res_file in model_dir.glob("*.json"):
+            if "backup" in res_file.name:  # e.g. *.pre_conv_cue_grade_backup.json sits beside the real file
+                continue
             parsed = cfg["parse_result_filename"](res_file.name)
             if parsed is None:
                 continue
