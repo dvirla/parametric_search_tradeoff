@@ -152,6 +152,7 @@ run_model() {
         --num_workers "$NUM_WORKERS" --resume)
       if [[ -n "$history" ]]; then cmd+=(--history_path "$history"); fi
       if [[ "${NO_GRADER:-0}" == "1" ]]; then cmd+=(--no_grader); fi
+      if [[ -n "${SEARCH_TOOL_CORPUS:-}" ]]; then cmd+=(--search_tool_corpus "$SEARCH_TOOL_CORPUS"); fi
       if [[ "$DRYRUN" == "1" ]]; then
         echo "[$model]     [dryrun] ${cmd[*]}"
         break

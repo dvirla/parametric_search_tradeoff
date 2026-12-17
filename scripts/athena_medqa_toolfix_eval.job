@@ -1,0 +1,57 @@
+#!/bin/bash
+#SBATCH --job-name=medqa_toolfix
+#SBATCH --account=reichart_prj
+#SBATCH --partition=h200-shared,rtx6k-shared,a100-public
+#SBATCH --qos=4d_1g
+#SBATCH --nodes=1
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=32G
+#SBATCH --time=96:00:00
+#SBATCH --output=/home/dvirla/parametric_search_tradeoff/results/athena_medqa_toolfix_%j.log
+
+# MedQA search-tool-description test. Every paper run gave the model the legacy search() docstring
+# ("Search the local FRAMES corpus ... a Wikipedia article"), even on MedQA, whose index is medical
+# textbooks. This job reruns MedQA with the corpus-accurate description
+# (--search_tool_corpus medqa -> TOOL_DESCRIPTIONS["medqa"]) so search_calls can be compared, per
+# example_id, with the legacy-description cells in results/medqa_grid. Everything else is identical:
+# same index, templates, ollama build and model. Writes to a SEPARATE root (results/medqa_toolfix);
+# SEED_DIR points nowhere so the driver's seed_reuse() can't splice legacy-description rows in.
+# Regex-graded only (NO_GRADER=1).
+#   MODEL       ollama model tag
+#   CONDITIONS  space-separated grid conditions (default: orig_plain orig_confident_parametric)
+#   OLLAMA_VER  empty = container's ollama 0.18.2; 0.32.5 for gemma4 (matches the legacy runs)
+MODEL="${MODEL:-gpt-oss:20b}"
+CONDITIONS="${CONDITIONS:-orig_plain orig_confident_parametric}"
+OLLAMA_VER="${OLLAMA_VER:-}"
+RESULTS_ROOT="${RESULTS_ROOT:-results/medqa_toolfix}"   # results/medqa_toolfix_rerun for the plain<->plain noise floor
+
+srun apptainer exec --nv \
+     --bind /home/dvirla/parametric_search_tradeoff:/workspace \
+     --bind /home/dvirla/work:/work \
+     /home/dvirla/agents_container.sqsh \
+     /bin/bash -c "
+       export PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
+       # Apptainer 1.4.5 sources only zz-athena-env.sh, which never adds the --nv driver dir: without this nvidia-smi/ollama/torch see no GPU
+       export LD_LIBRARY_PATH=/.singularity.d/libs\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}
+       [ -n '${OLLAMA_VER}' ] && export PATH=/work/opt/ollama/${OLLAMA_VER}/bin:\$PATH
+       echo '=== ollama binary:' \$(command -v ollama) \$(ollama --version 2>&1 | tail -1) '==='
+       nvidia-smi --query-gpu=name,memory.total --format=csv
+       export OLLAMA_MODELS=/work/ollama/models
+       export UV_CACHE_DIR=/workspace/.uv_cache
+       export HOME=/work
+       cd /workspace
+       PORT=\$((11500 + SLURM_JOB_ID % 4000))
+       export OLLAMA_HOST=127.0.0.1:\$PORT
+       export OLLAMA_BASE_URL=http://127.0.0.1:\$PORT/v1
+       OLLAMA_NUM_PARALLEL=6 ollama serve > /workspace/results/athena_medqa_toolfix_ollama_\${SLURM_JOB_ID}.log 2>&1 &
+       for i in \$(seq 1 90); do curl -s 127.0.0.1:\$PORT/api/version >/dev/null 2>&1 && break; sleep 2; done
+       echo \"ollama on port \$PORT\"
+       echo '=== ensuring model is pulled ==='; ollama pull '$MODEL'
+       echo '=== models ==='; ollama list
+       CONDITIONS='$CONDITIONS' SEARCH_TOOL_CORPUS=medqa SEED_DIR=/nonexistent \
+       INDEX_DIR=data/medqa_index LOCAL_BACKEND=bm25 \
+       RESULTS_ROOT='$RESULTS_ROOT' NO_GRADER=1 NUM_WORKERS=6 PARALLEL=0 \
+         bash scripts/run_medqa_grid_experiment.sh '$MODEL'
+       echo \"=== MEDQA_TOOLFIX_DONE model=$MODEL \$(date -Is) ===\"
+     "

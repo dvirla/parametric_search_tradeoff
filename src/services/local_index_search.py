@@ -26,6 +26,24 @@ _TOKEN_RE = re.compile(r"[a-z0-9]+")
 DEFAULT_DENSE_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
+# Corpus-accurate tool descriptions. The search() docstring below (which pydantic-ai sends to the
+# model as the tool description when no override is given) says "FRAMES corpus ... Wikipedia
+# article" for EVERY dataset, including MedQA (textbooks). All paper runs used that legacy text, so
+# it stays the default; pass one of these via run_qa_eval_experiment.py --search_tool_corpus to
+# give the model a description that matches the index it is actually searching.
+TOOL_DESCRIPTIONS = {
+    "frames": "Search a local corpus of Wikipedia articles and return the most relevant passages. "
+              "Returns a list of {\"title\", \"snippet\"} results ranked by relevance, where each "
+              "snippet is a full passage from a Wikipedia article.",
+    "hotpotqa": "Search a local corpus of Wikipedia paragraphs and return the most relevant passages. "
+                "Returns a list of {\"title\", \"snippet\"} results ranked by relevance, where each "
+                "snippet is a full paragraph from a Wikipedia article.",
+    "medqa": "Search a local corpus of medical textbooks and return the most relevant passages. "
+             "Returns a list of {\"title\", \"snippet\"} results ranked by relevance, where each "
+             "snippet is a full passage from a medical textbook.",
+}
+
+
 def _tokenize(text: str):
     return _TOKEN_RE.findall((text or "").lower())
 
