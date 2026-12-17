@@ -56,8 +56,9 @@ from scripts.regrade_regex import normalize, heuristic_match, relaxed_match, boo
 from src.services.common import normalize_response  # noqa: E402
 
 # Longest-first so "confident_parametric" is not shadowed by a shorter name.
-# `verbose_plain` must precede `plain`: the suffix match would otherwise read it as `plain`.
-KNOWN_CUES = ["verbose_plain", "confident_parametric", "searchmulti", "multiturn", "elaborate",
+# `verbose_plain` must precede `plain`, and `unconfident_parametric` must precede
+# `confident_parametric`: the suffix match would otherwise read them as the shorter name.
+KNOWN_CUES = ["verbose_plain", "unconfident_parametric", "confident_parametric", "searchmulti", "multiturn", "elaborate",
               "natural", "polite", "direct", "query", "plain"]
 
 # Question-text paraphrase sets paired with a tier by example_id. Their runs live in the same

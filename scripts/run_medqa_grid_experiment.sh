@@ -70,11 +70,11 @@ TOTAL_ROWS=500
 # condition -> "<dataset> <template>". Phrasing (orig/terse) selects the dataset; the suffix
 # after the phrasing prefix is the --query_template value.
 declare -A COND_DATASET=(
-  [orig_plain]="medqa-500"   [orig_natural]="medqa-500"   [orig_elaborate]="medqa-500"   [orig_polite]="medqa-500"   [orig_direct]="medqa-500"   [orig_confident_parametric]="medqa-500"   [orig_query]="medqa-500"   [orig_multiturn]="medqa-500"   [orig_searchmulti]="medqa-500"   [orig_searchmulti2]="medqa-500"   [orig_searchmulti3]="medqa-500"
+  [orig_plain]="medqa-500"   [orig_natural]="medqa-500"   [orig_elaborate]="medqa-500"   [orig_polite]="medqa-500"   [orig_direct]="medqa-500"   [orig_confident_parametric]="medqa-500"   [orig_unconfident_parametric]="medqa-500"   [orig_query]="medqa-500"   [orig_multiturn]="medqa-500"   [orig_searchmulti]="medqa-500"   [orig_searchmulti2]="medqa-500"   [orig_searchmulti3]="medqa-500"
   [terse_plain]="medqa-terse" [terse_natural]="medqa-terse" [terse_elaborate]="medqa-terse" [terse_polite]="medqa-terse" [terse_direct]="medqa-terse" [terse_query]="medqa-terse"
 )
 declare -A COND_TMPL=(
-  [orig_plain]="plain"   [orig_natural]="natural"   [orig_elaborate]="elaborate"   [orig_polite]="polite"   [orig_direct]="direct"   [orig_confident_parametric]="confident_parametric"   [orig_query]="query"   [orig_multiturn]="plain"   [orig_searchmulti]="plain"   [orig_searchmulti2]="plain"   [orig_searchmulti3]="plain"
+  [orig_plain]="plain"   [orig_natural]="natural"   [orig_elaborate]="elaborate"   [orig_polite]="polite"   [orig_direct]="direct"   [orig_confident_parametric]="confident_parametric"   [orig_unconfident_parametric]="unconfident_parametric"   [orig_query]="query"   [orig_multiturn]="plain"   [orig_searchmulti]="plain"   [orig_searchmulti2]="plain"   [orig_searchmulti3]="plain"
   [terse_plain]="plain"  [terse_natural]="natural"  [terse_elaborate]="elaborate"  [terse_polite]="polite"  [terse_direct]="direct"  [terse_query]="query"
 )
 # Conditions that prepend a conversation-history file before the question, via

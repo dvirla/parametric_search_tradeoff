@@ -197,12 +197,12 @@ def relaxed_match(gold: str, response: str) -> bool:
 # Per-dataset config: filename pattern, condition vocabulary, hand-check notes.
 # ---------------------------------------------------------------------------
 
-_MEDQA_CUE_ORDER = ["plain", "natural", "elaborate", "direct", "polite", "query", "confident_parametric", "multiturn", "searchmulti", "searchmulti2", "searchmulti3"]
+_MEDQA_CUE_ORDER = ["plain", "natural", "elaborate", "direct", "polite", "query", "confident_parametric", "unconfident_parametric", "multiturn", "searchmulti", "searchmulti2", "searchmulti3"]
 _MEDQA_PHRASING_ORDER = ["orig", "terse"]
 
-_FRAMES_CUE_ORDER = ["plain", "natural", "elaborate", "direct", "polite", "query", "confident_parametric", "multiturn", "searchmulti", "searchmulti2", "searchmulti3", "boost", "hedge"]
+_FRAMES_CUE_ORDER = ["plain", "natural", "elaborate", "direct", "polite", "query", "confident_parametric", "unconfident_parametric", "multiturn", "searchmulti", "searchmulti2", "searchmulti3", "boost", "hedge"]
 _FRAMES_CONDITION_ORDER = [
-    "verbose_plain", "verbose_natural", "verbose_elaborate", "verbose_direct", "verbose_polite", "verbose_query", "verbose_confident_parametric", "verbose_multiturn", "verbose_searchmulti", "verbose_searchmulti2", "verbose_searchmulti3",
+    "verbose_plain", "verbose_natural", "verbose_elaborate", "verbose_direct", "verbose_polite", "verbose_query", "verbose_confident_parametric", "verbose_unconfident_parametric", "verbose_multiturn", "verbose_searchmulti", "verbose_searchmulti2", "verbose_searchmulti3",
     "terse_plain", "terse_natural", "terse_elaborate", "terse_direct", "terse_polite", "terse_query",
     "epi_strong_boost", "epi_strong_hedge"
 ]

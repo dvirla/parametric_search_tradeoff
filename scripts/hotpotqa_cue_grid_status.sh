@@ -23,7 +23,7 @@ for p in glob.glob(os.path.join(root, "*", "'"$DATASET"'_" + agent + "_*_*.json"
     # run name is everything after "<dataset>_<agent>_<model>_" -- model may contain "_", so match
     # the known cue vocabulary (optionally suffixed with _run_<r>) from the right.
     cond = stem.split("_")[-1]
-    for k in ("confident_parametric","searchmulti","multiturn","elaborate","natural","polite","direct","query","plain"):
+    for k in ("unconfident_parametric","confident_parametric","searchmulti","multiturn","elaborate","natural","polite","direct","query","plain"):
         if stem.endswith("_"+k): cond = k; break
         import re as _re
         m = _re.search(r"_(" + k + r")_run_(\d+)$", stem)

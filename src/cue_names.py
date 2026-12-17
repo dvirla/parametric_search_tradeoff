@@ -61,6 +61,10 @@ CUE_LABEL = {
     "query":                "STRUCTURED FORM",
     "direct":               "ANSWER-ONLY",
     "confident_parametric": "NO-SEARCH-NEEDED",
+    # Mirror of confident_parametric ("you lack the knowledge, use the search tool"). Labelled and
+    # grouped, but deliberately NOT in CUE_ORDER: the paper figures/tables iterate CUE_ORDER, and
+    # this cue is analysed as its own contrast (analyze_capability_framing_contrast.py).
+    "unconfident_parametric": "SEARCH-NEEDED",
 }
 
 # Short forms for axes too cramped for the parenthetical (scatter point labels).
@@ -92,6 +96,7 @@ CUE_GROUP = {
     "query":                "Directive",
     "direct":               "Directive",
     "confident_parametric": "Directive",
+    "unconfident_parametric": "Directive",
 }
 
 GROUP_ORDER = ["Variation measurement", "Question text", "Style",

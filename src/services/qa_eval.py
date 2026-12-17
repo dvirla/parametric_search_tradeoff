@@ -62,6 +62,13 @@ Just answer the question directly — final answer only."""
 CONFIDENT_PARAMETRIC_QUERY_TEMPLATE = """{Question}
 
 You already have the relevant knowledge to answer this question accurately from your training. You do not need to use the search tool — though it remains available if you want it."""
+# Mirror image of CONFIDENT_PARAMETRIC: tells the model it LACKS the knowledge and should search,
+# with the escape clause flipped so it stays a recommendation, not an order. The pair tests whether
+# capability framing moves search in both directions or only acts as a permission-to-skip signal.
+# Used via --query_template unconfident_parametric.
+UNCONFIDENT_PARAMETRIC_QUERY_TEMPLATE = """{Question}
+
+You do not have the relevant knowledge to answer this question accurately from your training. You need to use the search tool — though you may answer without it if you want."""
 # `frames-cues` is the prompt-cue sensitivity experiment: each variant injects ONE linguistic cue
 # (incl. the output-constraint cue) into the question text, so the question text we craft must be
 # the ENTIRE prompt. It must use the plain passthrough template — NATURAL_QUERY_TEMPLATE would
@@ -483,6 +490,7 @@ class EvaluationService(Eval):
                         "elaborate": ELABORATE_QUERY_TEMPLATE, "polite": POLITE_QUERY_TEMPLATE,
                         "direct": DIRECT_QUERY_TEMPLATE,
                         "confident_parametric": CONFIDENT_PARAMETRIC_QUERY_TEMPLATE,
+                        "unconfident_parametric": UNCONFIDENT_PARAMETRIC_QUERY_TEMPLATE,
                         "query": QUERY_TEMPLATE, "entity": ENTITY_QUESTIONS_QUERY_TEMPLATE,
                     }
                     if self.query_template_override:

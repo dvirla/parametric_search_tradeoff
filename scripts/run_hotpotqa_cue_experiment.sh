@@ -79,6 +79,7 @@ TOTAL_ROWS=$(wc -l < "$TIER_FILE")
 declare -A COND_TMPL=(
   [plain]="plain" [natural]="natural" [elaborate]="elaborate" [polite]="polite"
   [direct]="direct" [confident_parametric]="confident_parametric" [query]="query"
+  [unconfident_parametric]="unconfident_parametric"
   [multiturn]="plain" [searchmulti]="plain" [verbose_plain]="plain"
 )
 # PHRASING conditions: the cue lives in the question text itself, so the condition swaps the
