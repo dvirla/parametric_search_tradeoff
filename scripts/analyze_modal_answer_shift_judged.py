@@ -61,6 +61,7 @@ TAGS = {"gemma4_31b": "gemma4:31b", "gpt-oss_120b": "gpt-oss:120b",
 DATASETS = {
     "frames": dict(dir="results/frames_parametric", prefix="frames-cues"),
     "medqa": dict(dir="results/medqa_parametric", prefix="medqa-500"),
+    "hotpotqa": dict(dir="results/hotpotqa_parametric", prefix="hotpotqa-300"),
 }
 
 

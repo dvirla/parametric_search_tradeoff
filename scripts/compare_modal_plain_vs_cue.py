@@ -39,6 +39,11 @@ CUES = ["elaborate", "direct", "confident_parametric", "multiturn", "searchmulti
 DATASETS = {
     "frames": dict(result_dir="results/frames_parametric", file_prefix="frames-cues_no_search", target=501),
     "medqa": dict(result_dir="results/medqa_parametric", file_prefix="medqa-500_no_search", target=500),
+    # HotpotQA's driver names plain as a NAMED condition (`..._plain_run_<r>.json`,
+    # `..._plain_llm_clusters_5run.json`), not the bare no-infix file frames/medqa use.
+    # `plain_cue` says which named condition is the baseline (cf. analyze_entropy_under_cue.py).
+    "hotpotqa": dict(result_dir="results/hotpotqa_parametric", file_prefix="hotpotqa-300_no_search",
+                     target=300, plain_cue="plain"),
 }
 
 SLUG_TO_TAG = {
@@ -215,7 +220,8 @@ def discover_ready_combos(n_runs):
             if not tag:
                 continue
             model_dir = os.path.join(base, model_slug)
-            plain_cluster = os.path.join(model_dir, f"{cfg['file_prefix']}_{tag}_llm_clusters{suffix}.json")
+            plain_infix = f"_{cfg['plain_cue']}" if cfg.get("plain_cue") else ""
+            plain_cluster = os.path.join(model_dir, f"{cfg['file_prefix']}_{tag}{plain_infix}_llm_clusters{suffix}.json")
             if not os.path.exists(plain_cluster):
                 continue
             for cue in CUES:
@@ -232,7 +238,7 @@ def discover_ready_combos(n_runs):
 async def process_combo(ds, model_slug, tag, cue, workers, n_runs):
     cfg = DATASETS[ds]
     model_dir = os.path.join(REPO, cfg["result_dir"], model_slug)
-    plain = load_condition(model_dir, cfg["file_prefix"], tag, n_runs, cue=None)
+    plain = load_condition(model_dir, cfg["file_prefix"], tag, n_runs, cue=cfg.get("plain_cue"))
     cued = load_condition(model_dir, cfg["file_prefix"], tag, n_runs, cue=cue)
     if plain is None or cued is None:
         print(f"  ! skipping {ds}/{model_slug}/{cue}: missing plain or cue data")

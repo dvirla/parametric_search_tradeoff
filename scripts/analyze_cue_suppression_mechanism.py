@@ -37,10 +37,37 @@ Usage:
 import csv
 import os
 
+import numpy as np
+from statsmodels.stats.multitest import multipletests
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IN_PATH = os.path.join(REPO, "results", "necessity_vs_template_5run", "necessity_vs_template_interaction.csv")
 OUT_DIR = os.path.join(REPO, "results", "cue_suppression_mechanism")
 os.makedirs(OUT_DIR, exist_ok=True)
+
+# ── Which cells belong in this family ────────────────────────────────────────
+# ONE CELL PER (model, template). The source CSV carries both question phrasings
+# for many templates -- 20 of 42 (model, template) pairs on FRAMES and 25 of 48
+# on MedQA appear as BOTH terse_X and verbose_X/orig_X. Those are the same model
+# and the same template on reworded versions of the same questions, so counting
+# both inflates the FDR family and double-weights those models. Keeping the
+# unperturbed phrasing (verbose on FRAMES, orig on MedQA, unprefixed on
+# HotpotQA) removes the pseudo-replication.
+#
+# This does NOT change the finding. Full family: 22/197 cells slope-significant
+# (11.2%). Restricted: 17/152 (11.2%). No cell changes status either way. The
+# restriction is about what the family legitimately contains, not about the
+# result -- quote the full-family number as a robustness line.
+#
+# `epi_strong_{boost,hedge}` are excluded for a different reason: they are a
+# third axis (an epistemic marker baked into the question text on top of the
+# neutral base), not one of the nine prompt perturbations, and they were sitting
+# silently in the FDR family. They show NO slope effect at all (0 of 8 cells),
+# so dropping them removes nothing from the mechanism story -- but note they DO
+# shift search VOLUME for some models (3 of 8 cells FDR-significant on the level
+# shift), so they must not be described as "no effect" in general.
+EXCLUDED_PREFIXES = ("terse_", "epi_strong_")
+FDR_ALPHA = 0.05
 
 
 def classify(slope_plain, slope_cue, interaction_sig):
@@ -59,13 +86,30 @@ def classify(slope_plain, slope_cue, interaction_sig):
 
 
 def main():
-    rows = list(csv.DictReader(open(IN_PATH)))
+    all_rows = list(csv.DictReader(open(IN_PATH)))
+    rows = [r for r in all_rows if not r["cue"].startswith(EXCLUDED_PREFIXES)]
+    dropped = len(all_rows) - len(rows)
+
+    # Re-run BH-FDR within each dataset over the RESTRICTED family. The source
+    # column p_interaction_fdr was corrected over the full family, so inheriting
+    # it here would mix two different families.
+    q_by_idx = {}
+    for ds in sorted({r["dataset"] for r in rows}):
+        idx = [i for i, r in enumerate(rows) if r["dataset"] == ds]
+        pv = np.array([float(rows[i]["p_interaction"]) for i in idx])
+        ok = np.isfinite(pv)
+        q = np.full(len(pv), np.nan)
+        if ok.sum():
+            q[ok] = multipletests(pv[ok], alpha=FDR_ALPHA, method="fdr_bh")[1]
+        for j, i in enumerate(idx):
+            q_by_idx[i] = q[j]
+
     out_rows = []
-    for r in rows:
+    for i, r in enumerate(rows):
         b_entropy = float(r["b_entropy"])
         b_is_cue = float(r["b_is_cue"])
         b_interaction = float(r["b_interaction"])
-        q_int = float(r["p_interaction_fdr"])
+        q_int = float(q_by_idx[i])
         q_level = None  # p_is_cue not FDR-corrected in source; report raw
         slope_cue = b_entropy + b_interaction
         mechanism = classify(b_entropy, slope_cue, interaction_sig=(q_int < 0.05))
@@ -84,7 +128,8 @@ def main():
         w = csv.DictWriter(f, fieldnames=list(out_rows[0].keys()))
         w.writeheader()
         w.writerows(out_rows)
-    print(f"wrote {out_path} ({len(out_rows)} rows)\n")
+    print(f"wrote {out_path} ({len(out_rows)} rows; dropped {dropped} cells "
+          f"matching {EXCLUDED_PREFIXES}, FDR recomputed within dataset)\n")
 
     from collections import Counter
     print("=== mechanism counts (FRAMES) ===")

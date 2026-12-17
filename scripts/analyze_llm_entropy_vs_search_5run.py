@@ -1,7 +1,7 @@
 """
 5-run version of analyze_llm_entropy_vs_search.py. Relationship between LLM-judge
 semantic entropy (over 5 no_search parametric-uncertainty runs, gpt-oss:120b
-clusterer -- results/{frames,medqa}_parametric/<model>/*_llm_clusters_5run.json)
+clusterer -- results/{frames,medqa,hotpotqa}_parametric/<model>/...llm_clusters_5run.json)
 and search-call volume on the paired plain-original search run, per dataset.
 
 5 samples give up to 7 distinct entropy levels (0, 0.722, 0.971, 1.371, 1.522,
@@ -31,26 +31,36 @@ os.makedirs(OUT_DIR, exist_ok=True)
 MODELS = ["gemma4_31b", "gpt-oss_120b", "gpt-oss_20b", "nemotron-3-nano_30b",
           "nemotron-cascade-2_30b", "qwen3.5_122b"]
 
+# Every entropy_glob below MUST be anchored with {tag}. All three datasets now carry 5-6
+# cluster files per model (one per cue), so a bare "*" matches an arbitrary CUE's entropy and
+# silently uses it as the cue-free parametric-uncertainty baseline -- glob order is filesystem
+# order, so which cue gets picked varies per model. This bit FRAMES and MedQA (fixed 2026-09-15,
+# MedQA mean rho +0.129 -> +0.151); the sibling analyses
+# (analyze_baseline_calibration{,_logistic}.py, analyze_necessity_vs_template_search_5run.py)
+# were already anchored.
+TAGS = {"gemma4_31b": "gemma4:31b", "gpt-oss_120b": "gpt-oss:120b",
+        "gpt-oss_20b": "gpt-oss:20b", "nemotron-3-nano_30b": "nemotron-3-nano:30b",
+        "nemotron-cascade-2_30b": "nemotron-cascade-2:30b",
+        "qwen3.5_122b": "qwen3.5:122b"}
+
 DATASETS = {
     "frames": dict(
         entropy_dir="results/frames_parametric",
-        entropy_glob="frames-cues_no_search_*_llm_clusters_5run.json",
+        entropy_glob="frames-cues_no_search_{tag}_llm_clusters_5run.json",
         search_dir="results/frames_cues_full",
         search_glob="frames-cues_baseline_*_verbose_plain.json",
     ),
     "medqa": dict(
         entropy_dir="results/medqa_parametric",
-        entropy_glob="medqa-500_no_search_*_llm_clusters_5run.json",
+        entropy_glob="medqa-500_no_search_{tag}_llm_clusters_5run.json",
         search_dir="results/medqa_grid",
         search_glob="medqa-500_baseline_*_orig_plain.json",
     ),
     "hotpotqa": dict(
         entropy_dir="results/hotpotqa_parametric",
-        # MUST be plain-specific. HotpotQA has FOUR cluster files per model (one per cue),
-        # so a frames/medqa-style "*_llm_clusters_5run.json" would match all four and main()
-        # takes glob[0] -- silently using an arbitrary CUE's entropy as the cue-free
-        # parametric-uncertainty baseline.
-        entropy_glob="hotpotqa-300_no_search_*_plain_llm_clusters_5run.json",
+        # Cue-free baseline is the _plain_ file here; the other datasets' is the
+        # suffix-less one. See the TAGS comment above.
+        entropy_glob="hotpotqa-300_no_search_{tag}_plain_llm_clusters_5run.json",
         search_dir="results/hotpotqa_cue_grid",
         # "*_plain.json" deliberately excludes the plain_rep2 floor replicate, which ends
         # in _rep2.json and would otherwise be a second match.
@@ -94,13 +104,14 @@ def main():
         for model in MODELS:
             model_entropy_dir = os.path.join(cfg["entropy_dir"], model)
             model_search_dir = os.path.join(cfg["search_dir"], model)
-            ent_glob = cfg["entropy_glob"]
+            ent_glob = cfg["entropy_glob"].format(tag=TAGS[model])
             search_glob = cfg["search_glob"]
             ent_files = glob.glob(os.path.join(REPO, model_entropy_dir, ent_glob))
             search_files = glob.glob(os.path.join(REPO, model_search_dir, search_glob))
             if not ent_files or not search_files:
                 print(f"  ! skipping {ds}/{model}: entropy={len(ent_files)} search={len(search_files)}")
                 continue
+            assert len(ent_files) == 1, f"{ds}/{model}: entropy glob is not cue-free: {ent_files}"
             entropy = {row["example_id"]: row["semantic_entropy"] for row in json.load(open(ent_files[0]))}
             calls = {row["example_id"]: row["sampler_search_calls"] for row in json.load(open(search_files[0]))}
 

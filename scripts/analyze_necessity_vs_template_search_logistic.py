@@ -45,7 +45,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_DIR = os.path.join(REPO, "results", "necessity_vs_template_logistic")
 os.makedirs(OUT_DIR, exist_ok=True)
 
-MODELS = ["gemma4_31b", "gpt-oss_120b", "gpt-oss_20b", "nemotron-3-nano_30b", "nemotron-cascade-2_30b"]
+# Full 6-model uncertainty subset, matching analyze_necessity_vs_template_search_5run.py.
+MODELS = ["gemma4_31b", "gpt-oss_120b", "gpt-oss_20b", "nemotron-3-nano_30b", "nemotron-cascade-2_30b",
+          "qwen3.5_122b"]
 
 # Recent reclustering added per-cue 5run cluster files alongside the plain one (e.g.
 # frames-cues_no_search_gemma4:31b_direct_llm_clusters_5run.json), so a bare "*" wildcard
@@ -53,7 +55,7 @@ MODELS = ["gemma4_31b", "gpt-oss_120b", "gpt-oss_20b", "nemotron-3-nano_30b", "n
 # baseline -- pin the tag explicitly and anchor the plain filename with {tag} formatting.
 TAGS = {"gemma4_31b": "gemma4:31b", "gpt-oss_120b": "gpt-oss:120b",
         "gpt-oss_20b": "gpt-oss:20b", "nemotron-3-nano_30b": "nemotron-3-nano:30b",
-        "nemotron-cascade-2_30b": "nemotron-cascade-2:30b"}
+        "nemotron-cascade-2_30b": "nemotron-cascade-2:30b", "qwen3.5_122b": "qwen3.5:122b"}
 
 # Minimum number of positive outcomes (searched==1) required, summed across
 # BOTH plain and cue conditions, before trusting a cluster-robust logistic fit
@@ -62,7 +64,9 @@ MIN_POSITIVES = 15
 
 
 def frames_cond(fname):
-    m = re.match(r"^frames-cues_baseline_(?P<model>.+?)_(?P<condition>(?:terse|verbose|epi_strong)_[a-z0-9_]+)\.json$", fname)
+    # epi_strong_* (confidence-marker hedge/booster) conditions are excluded: they were run on
+    # FRAMES only and are no longer part of the paper, so they stay out of every family here.
+    m = re.match(r"^frames-cues_baseline_(?P<model>.+?)_(?P<condition>(?:terse|verbose)_[a-z0-9_]+)\.json$", fname)
     return None if m is None else m.group("condition")
 
 

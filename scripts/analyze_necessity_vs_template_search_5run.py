@@ -68,11 +68,12 @@ TAGS = {"gemma4_31b": "gemma4:31b", "gpt-oss_120b": "gpt-oss:120b",
         "nemotron-cascade-2_30b": "nemotron-cascade-2:30b",
         "qwen3.5_122b": "qwen3.5:122b"}
 
-# The roster is PER DATASET, not global. FRAMES/MedQA keep the original 5 models so their
-# rows (and every downstream number already in the paper) stay byte-identical; HotpotQA adds
-# qwen3.5:122b, which has a cue-free entropy probe there. Widening MODELS globally would
-# silently change the FRAMES/MedQA cell counts the paper quotes ("50 of 62", "all 60").
-HOTPOTQA_MODELS = MODELS + ["qwen3.5_122b"]
+# The roster is PER DATASET. All three datasets now use the full 6-model uncertainty subset:
+# qwen3.5:122b has a cue-free entropy probe and a full search grid on FRAMES and MedQA too, and
+# leaving it out made the mechanism analysis cover 5/5/6 models. MODELS itself stays at 5
+# because analyze_search_mediation.py imports it; widen the per-dataset lists, not MODELS.
+UNCERTAINTY_MODELS = MODELS + ["qwen3.5_122b"]
+HOTPOTQA_MODELS = UNCERTAINTY_MODELS
 
 # Condition-name parsing + plain-baseline pairing, mirroring
 # scripts/dual_metric_analysis.py (frames_cond/medqa_cond/plain_cond_for) so the
@@ -81,7 +82,9 @@ HOTPOTQA_MODELS = MODELS + ["qwen3.5_122b"]
 
 
 def frames_cond(fname):
-    m = re.match(r"^frames-cues_baseline_(?P<model>.+?)_(?P<condition>(?:terse|verbose|epi_strong)_[a-z0-9_]+)\.json$", fname)
+    # epi_strong_* (confidence-marker hedge/booster) conditions are excluded: they were run on
+    # FRAMES only and are no longer part of the paper, so they stay out of every family here.
+    m = re.match(r"^frames-cues_baseline_(?P<model>.+?)_(?P<condition>(?:terse|verbose)_[a-z0-9_]+)\.json$", fname)
     return None if m is None else m.group("condition")
 
 
@@ -123,7 +126,7 @@ DATASETS = {
         search_dir="results/frames_cues_full",
         cond_fn=frames_cond,
         plain_fn=plain_cond_for,
-        models=MODELS,
+        models=UNCERTAINTY_MODELS,
     ),
     "medqa": dict(
         entropy_dir="results/medqa_parametric",
@@ -131,7 +134,7 @@ DATASETS = {
         search_dir="results/medqa_grid",
         cond_fn=medqa_cond,
         plain_fn=plain_cond_for,
-        models=MODELS,
+        models=UNCERTAINTY_MODELS,
     ),
     # HotpotQA needs no new rollouts: the necessity proxy is the CUE-FREE entropy probe
     # (a pre-treatment covariate, independent of any cue), and the cue grid supplies the
