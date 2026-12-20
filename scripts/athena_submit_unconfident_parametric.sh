@@ -25,7 +25,8 @@ for model in "${MODELS_ARR[@]}"; do
   for ds in "${DATASETS_ARR[@]}"; do
     # 4d_1g (8 concurrent/user) with a 48h wall: this cue is expected to RAISE search volume, so the
     # confident_parametric footprint (12h_4g / 6h, sized for a search-suppressing cue) is too tight.
-    args=(--parsable --qos=4d_1g --time=48:00:00 --job-name="unc_${ds}_${short}")
+    # --nodes=1: Athena now rejects jobs without a fixed node count ("proportional resources").
+    args=(--parsable --nodes=1 --qos=4d_1g --time=48:00:00 --job-name="unc_${ds}_${short}")
     [[ -n "$part" ]] && args+=(--partition="$part")
     case "$ds" in
       frames)   job=scripts/athena_frames_confident_parametric_eval.job

@@ -31,14 +31,15 @@ MULTITURN and SEARCH-MULTITURN keep their established names by author request.
 
 THE ODD ONE OUT. `terse_plain` is NOT an instruction wrapper -- it swaps in a
 rewritten *question text* with the template held at passthrough, so it belongs on
-a different axis from every other row. It gets its own group ("Question text")
-and the label NEUTRAL REWRITE. Note the FRAMES `terse` text is frequently LONGER
+a different axis from every other row. It gets its own group ("Lexical phrasing")
+and the label DIRECT REWRITE (the paper's term). Note the FRAMES `terse` text is frequently LONGER
 in words than the `verbose` original; "terse" means stripped of conversational
 framing, not shorter. Never present it as a brevity cue.
 
 `verbose_plain` is the same kind of row for HotpotQA, in the OPPOSITE direction:
 HotpotQA's own questions are already terse benchmark phrasing, so the rewrite
-there goes terse -> verbose natural user question (data/hotpotqa_300_verbose.jsonl).
+there goes terse -> verbose natural user question (data/hotpotqa_300_verbose.jsonl);
+the paper calls it the NARRATIVE REWRITE.
 Like every bar it is measured against the dataset's own original `plain`, so on
 FRAMES/MedQA the question-text bar reads "terse rewrite minus verbose original"
 and on HotpotQA "verbose rewrite minus terse original" -- flip the sign before
@@ -51,8 +52,8 @@ from __future__ import annotations
 # Keys are the canonical cue key (see cue_key()); values are display labels.
 CUE_LABEL = {
     "rerun":                "RERUN (noise floor)",
-    "terse_plain":          "NEUTRAL REWRITE",
-    "verbose_plain":        "VERBOSE REWRITE",
+    "terse_plain":          "DIRECT REWRITE",
+    "verbose_plain":        "NARRATIVE REWRITE",
     "polite":               "POLITE",
     "multiturn":            "MULTITURN",
     "searchmulti":          "SEARCH-MULTITURN",
@@ -73,51 +74,57 @@ CUE_LABEL_SHORT = dict(CUE_LABEL, **{
     "elaborate": "DETAILED",
 })
 
-# One canonical order, used for bar positions and table rows everywhere.
+# One canonical order, used for bar positions and table rows everywhere. It follows
+# the paper's FEV families in the order the Intro and Figure 1 introduce them:
+# rerun, then (i) lexical phrasing, (ii) response directives, (iii) tone framing,
+# (iv) capability framing, (v) dialogue state framing.
 CUE_ORDER = [
     "rerun",
     "terse_plain", "verbose_plain",
+    "natural", "elaborate", "direct", "query",
     "polite",
+    "confident_parametric",
     "multiturn", "searchmulti",
-    "natural", "elaborate", "query", "direct", "confident_parametric",
 ]
 
-# Five bands. "Question text" is new: it separates the question-rewrite control
-# from the instruction-wrapper cues it used to be silently grouped with.
+# Six bands: the run-to-run noise floor plus the paper's five FEV families.
 CUE_GROUP = {
-    "rerun":                "Variation measurement",
-    "terse_plain":          "Question text",
-    "verbose_plain":        "Question text",
-    "polite":               "Style",
-    "multiturn":            "Conversation state",
-    "searchmulti":          "Conversation state",
-    "natural":              "Directive",
-    "elaborate":            "Directive",
-    "query":                "Directive",
-    "direct":               "Directive",
-    "confident_parametric": "Directive",
-    "unconfident_parametric": "Directive",
+    "rerun":                "Run-to-run variation",
+    "terse_plain":          "Lexical phrasing",
+    "verbose_plain":        "Lexical phrasing",
+    "natural":              "Response directives",
+    "elaborate":            "Response directives",
+    "direct":               "Response directives",
+    "query":                "Response directives",
+    "polite":               "Tone framing",
+    "confident_parametric": "Capability framing",
+    "unconfident_parametric": "Capability framing",
+    "multiturn":            "Dialogue state framing",
+    "searchmulti":          "Dialogue state framing",
 }
+DEFAULT_GROUP = "Response directives"
 
-GROUP_ORDER = ["Variation measurement", "Question text", "Style",
-               "Conversation state", "Directive"]
+GROUP_ORDER = ["Run-to-run variation", "Lexical phrasing", "Response directives",
+               "Tone framing", "Capability framing", "Dialogue state framing"]
 
-# Colour + hatch. Every categorical fill carries BOTH, so the figures survive
-# grayscale printing; the previous palette was colour-only for three of the
-# groups and green/gray converged when desaturated.
+# Colour + hatch. Colours match the family colours of the paper's Figure 1
+# (Figures/framings_example.tex); every fill also carries a hatch so the figures
+# survive grayscale printing.
 GROUP_COLOR = {
-    "Variation measurement": "#9e9e9e",
-    "Question text":         "#8073ac",
-    "Style":                 "#5aae61",
-    "Conversation state":    "#e08214",
-    "Directive":             "#0571b0",
+    "Run-to-run variation":   "#9e9e9e",
+    "Lexical phrasing":       "#1f5fa8",
+    "Response directives":    "#b35806",
+    "Tone framing":           "#7b3294",
+    "Capability framing":     "#c0392b",
+    "Dialogue state framing": "#00838f",
 }
 GROUP_HATCH = {
-    "Variation measurement": "//",
-    "Question text":         "\\\\",
-    "Style":                 "xx",
-    "Conversation state":    "..",
-    "Directive":             "",
+    "Run-to-run variation":   "//",
+    "Lexical phrasing":       "\\\\",
+    "Response directives":    "",
+    "Tone framing":           "xx",
+    "Capability framing":     "++",
+    "Dialogue state framing": "..",
 }
 
 # ─── Models ─────────────────────────────────────────────────────────────────────
@@ -250,7 +257,7 @@ def label(phrasing: str, cue: str, short: bool = False) -> str:
 
 
 def group(phrasing: str, cue: str) -> str:
-    return CUE_GROUP.get(cue_key(phrasing, cue), "Directive")
+    return CUE_GROUP.get(cue_key(phrasing, cue), DEFAULT_GROUP)
 
 
 def style_for(phrasing: str, cue: str) -> dict:

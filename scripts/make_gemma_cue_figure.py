@@ -281,7 +281,7 @@ def main():
               else f"{CFG['row_label']} ({len(common)} search / {len(acc_ids)} acc)")
     print(f"  sample: {rlabel}")
     labels = [RERUN_LABEL] + [cn.CUE_LABEL_SHORT.get(_key(c), l) for c, l in CUES]
-    groups = [cn.CUE_GROUP["rerun"]] + [cn.CUE_GROUP.get(_key(c), "Directive") for c, _ in CUES]
+    groups = [cn.CUE_GROUP["rerun"]] + [cn.CUE_GROUP.get(_key(c), cn.DEFAULT_GROUP) for c, _ in CUES]
 
     panel = {}
     for ci, (_, m) in enumerate(MODELS):
@@ -376,7 +376,7 @@ def main():
     # No suptitle: the sample size belongs in the caption, and the grey banner
     # cost a line of height on a figure that needs every inch of width.
     # Only the groups this dataset actually has: HotpotQA carries no
-    # question-text row, so a "Question text" swatch there labels nothing.
+    # question-text row, so a "Lexical phrasing" swatch there labels nothing.
     present_groups = [g for g in cn.GROUP_ORDER if g in set(groups)]
     handles = [plt.Rectangle((0, 0), 1, 1, facecolor=cn.GROUP_COLOR[g], hatch=cn.GROUP_HATCH[g],
                              edgecolor="#333333") for g in present_groups]

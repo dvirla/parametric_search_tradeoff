@@ -434,20 +434,20 @@ def get_conditions(ds):
         base_ph = HOTPOTQA_PHRASING
     # Question-text slot: the terse rewrite on FRAMES/MedQA, the verbose rewrite on HotpotQA.
     q_ph = cn.VERBOSE_REWRITE if ds == "HotpotQA" else "terse"
-    # Order follows the paper's taxonomy: Style (terse, polite), Conversation
-    # State (general multiturn, search multiturn), Directives (short,
-    # detailed, direct, structured, capability-framing).
+    # Order follows the paper's FEV families (cn.CUE_ORDER): lexical phrasing,
+    # response directives, tone framing, capability framing, dialogue state framing.
     conds = [
         (q_ph, "plain"),
-        (base_ph, "polite"),
-        (base_ph, "multiturn"),
-        (base_ph, "searchmulti"),
         (base_ph, "natural"),
         (base_ph, "elaborate"),
         (base_ph, "direct"),
         (base_ph, "query"),
+        (base_ph, "polite"),
         (base_ph, "confident_parametric"),
+        (base_ph, "multiturn"),
+        (base_ph, "searchmulti"),
     ]
+    conds.sort(key=lambda c: cn.sort_key(*c))
     return base_ph, conds
 
 
@@ -665,7 +665,7 @@ for panel in PANELS:
         labels.append(get_label(ph, cue))
         keys.append(k)
         colors.append(CUE_COLOR.get(k, "#666"))
-        groups.append(CUE_GROUP.get(k, "Directive"))
+        groups.append(CUE_GROUP.get(k, cn.DEFAULT_GROUP))
         search_arrs.append(np.array([search_pct_change(tok, m, ph, cue, base_ph) for m in models]))
         acc_arrs.append(np.array([acc_pp_change(gdf, m, ph, cue, base_ph) for m in models]))
         zero_search_arrs.append(np.array([zero_search_pp_change(tok, m, ph, cue, base_ph) for m in models]))
@@ -797,7 +797,7 @@ def render(estimator_name, stat_fn, test_method, name_stub, search_metric="searc
         handles = [plt.Rectangle((0, 0), 1, 1, facecolor=GROUP_COLOR[g],
                                  hatch=GROUP_HATCH[g], edgecolor="#333333")
                    for g in cn.GROUP_ORDER]
-        fig.legend(handles, cn.GROUP_ORDER, loc="lower center", ncol=5, fontsize=6.8,
+        fig.legend(handles, cn.GROUP_ORDER, loc="lower center", ncol=len(cn.GROUP_ORDER), fontsize=6.8,
                    bbox_to_anchor=(0.5, -0.09), frameon=False)
 
         for ext in ("pdf", "png"):
@@ -924,7 +924,7 @@ def render_row(name, estimator_name="mean", stat_fn=np.mean, test_method="ttest"
     fig.align_ylabels(axes[:, 0])
     handles = [plt.Rectangle((0, 0), 1, 1, facecolor=GROUP_COLOR[g], hatch=GROUP_HATCH[g], edgecolor="#333333")
                for g in cn.GROUP_ORDER]
-    fig.legend(handles, cn.GROUP_ORDER, loc="outside lower center", ncol=5, fontsize=6.3, frameon=False,
+    fig.legend(handles, cn.GROUP_ORDER, loc="outside lower center", ncol=len(cn.GROUP_ORDER), fontsize=6.3, frameon=False,
                handlelength=1.6, columnspacing=1.2)
     for ext in ("pdf", "png"):
         out_path = os.path.join(OUT, f"{name}{SUFFIX}.{ext}")

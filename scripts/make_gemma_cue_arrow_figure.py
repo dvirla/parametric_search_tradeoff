@@ -42,7 +42,12 @@ def compute(dataset, sft, judge):
     # HotpotQA's lexical-phrasing row: the verbose rewrite (hotpotqa-300-verbose), run for both
     # arms. g.load() picks the -verbose_ file only when cond == "verbose_plain".
     if dataset == "hotpotqa":
-        cues = [("verbose_plain", "VERBOSE REWRITE")] + list(cues)
+        cues = [("verbose_plain", cn.CUE_LABEL_SHORT["verbose_plain"])] + list(cues)
+    # Rows in the paper's FEV-family order (cn.CUE_ORDER). g._key() maps "verbose_plain" to
+    # "plain", so that row is keyed explicitly. Reordering does not change the BH family.
+    _k = lambda c: "verbose_plain" if c == "verbose_plain" else g._key(c)
+    cues = sorted(cues, key=lambda c: cn.CUE_ORDER.index(_k(c[0])) if _k(c[0]) in cn.CUE_ORDER
+                  else len(cn.CUE_ORDER))
     conds = [plain] + [c for c, _ in cues]
     offs = cfg["offsets"]
     data = {m: {c: g.load(d, c, offs) for c in conds} for d, m in models}
@@ -143,7 +148,7 @@ def draw_arrows(out, keys, labels, path):
     h = [plt.Line2D([], [], ls="", marker="o", ms=4, mec=BASE_C, mfc=BASE_C, label="Base"),
          plt.Line2D([], [], ls="", marker="s", ms=4, mec=SFT_C, mfc=SFT_C, label="SFT"),
          plt.Line2D([], [], ls="", marker="o", ms=4, mec="#555", mfc="white", label="n.s. (hollow)"),
-         plt.Rectangle((0, 0), 1, 1, fc="#eef1f5", ec="none", label="held-out framing")]
+         plt.Rectangle((0, 0), 1, 1, fc="#eef1f5", ec="none", label="held-out FEV")]
     fig.legend(handles=h, loc="lower center", ncol=4, fontsize=5.4, frameon=False,
                bbox_to_anchor=(0.5, -0.09), handletextpad=0.3, columnspacing=0.8)
     for ext in ("pdf", "png"):
