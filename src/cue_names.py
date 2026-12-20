@@ -107,25 +107,20 @@ DEFAULT_GROUP = "Response directives"
 GROUP_ORDER = ["Run-to-run variation", "Lexical phrasing", "Response directives",
                "Tone framing", "Capability framing", "Dialogue state framing"]
 
-# Colour + hatch. Colours match the family colours of the paper's Figure 1
-# (Figures/framings_example.tex); every fill also carries a hatch so the figures
-# survive grayscale printing.
+# Colour per family: the Okabe-Ito palette (colourblind-safe under protan/deutan/tritan
+# simulation; the light grey for the rerun bar keeps it apart from the pink in deuteranopia).
+# Matches the family colours of the paper's Figure 1 (main.tex / Figures/framings_example.tex).
+# Bars carry no hatches: families are also told apart by the dashed group separators and the
+# axis labels, so colour is never the only cue.
 GROUP_COLOR = {
-    "Run-to-run variation":   "#9e9e9e",
-    "Lexical phrasing":       "#1f5fa8",
-    "Response directives":    "#b35806",
-    "Tone framing":           "#7b3294",
-    "Capability framing":     "#c0392b",
-    "Dialogue state framing": "#00838f",
+    "Run-to-run variation":   "#bbbbbb",
+    "Lexical phrasing":       "#0072b2",
+    "Response directives":    "#e69f00",
+    "Tone framing":           "#cc79a7",
+    "Capability framing":     "#d55e00",
+    "Dialogue state framing": "#009e73",
 }
-GROUP_HATCH = {
-    "Run-to-run variation":   "//",
-    "Lexical phrasing":       "\\\\",
-    "Response directives":    "",
-    "Tone framing":           "xx",
-    "Capability framing":     "++",
-    "Dialogue state framing": "..",
-}
+GROUP_HATCH = {g: "" for g in GROUP_COLOR}
 
 # ─── Models ─────────────────────────────────────────────────────────────────────
 # Paper style (main.tex prose): spaced, capitalised, no colons. Figures used to

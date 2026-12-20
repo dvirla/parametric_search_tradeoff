@@ -30,7 +30,10 @@ from regrade_regex import heuristic_match, answer_match  # noqa: E402
 
 cn = g.cn
 HELD_OUT = {"multiturn", "searchmulti", "confident_parametric"}   # not in the SFT training mix
-BASE_C, SFT_C, ARROW_C = "#7a7a7a", "#1f5fa8", "#9aa7b8"
+# Okabe-Ito vermillion vs blue: separable under every colour-vision deficiency, and the
+# markers also differ in shape (circle vs square).
+BASE_C, SFT_C, ARROW_C = "#d55e00", "#0072b2", "#555555"
+HELD_OUT_BG = "#efefef"
 COLUMN_W = 3.03   # ACL \columnwidth in inches
 
 
@@ -121,7 +124,7 @@ def draw_arrows(out, keys, labels, path):
         bq, sq = np.array(b[qk][1:]), np.array(s[qk][1:])
         for j, yi in enumerate(y):
             if keys[j] in HELD_OUT:
-                ax.axhspan(yi - 0.5, yi + 0.5, color="#eef1f5", zorder=0, lw=0)
+                ax.axhspan(yi - 0.5, yi + 0.5, color=HELD_OUT_BG, zorder=0, lw=0)
             if abs(sv_[j] - bv[j]) > 1e-9:
                 ax.annotate("", xy=(sv_[j], yi), xytext=(bv[j], yi), zorder=2,
                             arrowprops=dict(arrowstyle="-|>", color=ARROW_C, lw=0.9,
@@ -148,7 +151,7 @@ def draw_arrows(out, keys, labels, path):
     h = [plt.Line2D([], [], ls="", marker="o", ms=4, mec=BASE_C, mfc=BASE_C, label="Base"),
          plt.Line2D([], [], ls="", marker="s", ms=4, mec=SFT_C, mfc=SFT_C, label="SFT"),
          plt.Line2D([], [], ls="", marker="o", ms=4, mec="#555", mfc="white", label="n.s. (hollow)"),
-         plt.Rectangle((0, 0), 1, 1, fc="#eef1f5", ec="none", label="held-out FEV")]
+         plt.Rectangle((0, 0), 1, 1, fc=HELD_OUT_BG, ec="none", label="held-out FEV")]
     fig.legend(handles=h, loc="lower center", ncol=4, fontsize=5.4, frameon=False,
                bbox_to_anchor=(0.5, -0.09), handletextpad=0.3, columnspacing=0.8)
     for ext in ("pdf", "png"):
