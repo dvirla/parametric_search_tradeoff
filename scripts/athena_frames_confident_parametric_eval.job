@@ -50,6 +50,8 @@ srun apptainer exec --nv \
        echo '=== ollama binary:' \$(command -v ollama) \$(ollama --version 2>&1 | tail -1) '==='
        export OLLAMA_MODELS=/work/ollama/models
        export UV_CACHE_DIR=/workspace/.uv_cache
+       # Apptainer 1.4.5 set mount home = no: /home/dvirla is read-only inside, so ollama serve dies creating ~/.ollama (docs/athena_container_eval.md gotcha 8)
+       export HOME=/work
        cd /workspace
        PORT=\$((11500 + SLURM_JOB_ID % 4000))
        export OLLAMA_HOST=127.0.0.1:\$PORT
