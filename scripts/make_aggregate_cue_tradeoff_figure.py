@@ -70,6 +70,10 @@ ap.add_argument("--row-figure", default=None,
                 help="render ONLY a one-row figure: every --datasets panel side by side (shared y per "
                      "metric row), top row = search depth, bottom = accuracy; saved as <name>.pdf/.png. "
                      "Stars stay BH-FDR corrected within each dataset, so they match the per-dataset figures.")
+ap.add_argument("--stack", action="store_true",
+                help="with --row-figure: stack the --datasets panels vertically in ONE column "
+                     "(\\columnwidth), x labels shared at the bottom; bar orders must match across datasets "
+                     "(the lexical-phrasing bar is labelled REWRITE, its variant named in the caption).")
 ap.add_argument("--estimator-report", action="store_true",
                 help="print ONLY the mean-vs-median disagreement table over the total-search-call bars "
                      "(all loaded datasets x all framings, rerun excluded): sign flip or |gap| > 10pp "
@@ -932,6 +936,82 @@ def render_row(name, estimator_name="mean", stat_fn=np.mean, test_method="ttest"
     plt.close(fig)
 
 
+COLUMN_W = 3.03   # ACL \columnwidth in inches
+
+
+def render_stack(name, stat_fn=np.mean, test_method="ttest", search_metric="depth"):
+    """render_row's content in one column: per dataset a depth row and an accuracy row, datasets
+    stacked, x labels once at the bottom. Same BH-FDR family (within each dataset) as render_row."""
+    qmap = {}
+    for ds in PANEL_KEYS:
+        idx, pv = [], []
+        for metric in [search_metric, "acc"]:
+            for bi, arr in enumerate(DATA[ds][metric]):
+                idx.append((ds, metric, bi)); pv.append(raw_pvalue(arr, test_method))
+        pv = np.array(pv); ok = ~np.isnan(pv); q = np.full_like(pv, np.nan)
+        if ok.sum():
+            q[ok] = multipletests(pv[ok], alpha=0.05, method="fdr_bh")[1]
+        qmap.update(dict(zip(idx, q)))
+
+    def short(ds):
+        return [("REWRITE" if cn.CUE_GROUP.get(k) == "Lexical phrasing" else
+                 cn.CUE_LABEL_SHORT.get(k, l).replace(" (noise floor)", ""))
+                for k, l in zip(DATA[ds]["keys"], DATA[ds]["labels"])]
+    shorts = [short(ds) for ds in PANEL_KEYS]
+    if any(sh != shorts[0] for sh in shorts):
+        raise SystemExit(f"--stack: bar order differs across datasets: {shorts}")
+
+    n = len(PANEL_KEYS)
+    fig, axes = plt.subplots(2 * n, 1, figsize=(COLUMN_W, 1.15 + 0.82 * 2 * n), sharex=True,
+                             constrained_layout=True,
+                             gridspec_kw={"height_ratios": [1, 1] * n})
+    metrics = [(search_metric, {"depth": "Δ depth (%)", "search": "Δ calls (%)"}[search_metric], "{:+.0f}"),
+               ("acc", "Δ acc. (pp)", "{:+.1f}")]
+    lims = {}
+    for metric, _, _ in metrics:   # shared y per metric across datasets, as in render_row
+        allpts = [v for ds in PANEL_KEYS for v in (point_estimate(a, stat_fn) for a in DATA[ds][metric])
+                  if not np.isnan(v)]
+        lims[metric] = (min(allpts + [0]), max(allpts + [0]), 0.05 * (max(allpts) - min(allpts) or 1))
+    for di, ds in enumerate(PANEL_KEYS):
+        d = DATA[ds]
+        xb = np.arange(len(d["labels"]))
+        for mi, (metric, ylabel, fmt) in enumerate(metrics):
+            ax = axes[2 * di + mi]
+            pts = [point_estimate(a, stat_fn) for a in d[metric]]
+            bars = ax.bar(xb, pts, 0.68, color=d["colors"])
+            for bar, g in zip(bars, d["groups"]):
+                bar.set_hatch(GROUP_HATCH[g]); bar.set_edgecolor("#333333"); bar.set_linewidth(0.5)
+            lo, hi, pad = lims[metric]
+            for xi, val in zip(xb, pts):
+                if np.isnan(val):
+                    continue
+                ax.text(xi, val + pad if val >= 0 else val - pad, fmt.format(val) + stars(qmap.get((ds, metric, xi))),
+                        ha="center", va="bottom" if val >= 0 else "top", fontsize=5.2, fontweight="bold")
+            ax.set_ylim(lo - 0.3 * (hi - lo), hi + 0.3 * (hi - lo))
+            ax.axhline(0, color="#333", lw=0.8)
+            for bi in range(1, len(d["groups"])):
+                if d["groups"][bi] != d["groups"][bi - 1]:
+                    ax.axvline(bi - 0.5, color="#bbbbbb", linestyle="--", lw=0.7)
+            ax.spines[["top", "right"]].set_visible(False)
+            ax.grid(axis="y", color="#eee", lw=0.7, zorder=0); ax.set_axisbelow(True)
+            ax.margins(x=0.02)
+            ax.tick_params(labelsize=6.5, length=2)
+            ax.set_ylabel(ylabel, fontsize=7)
+            if mi == 0:
+                ax.set_title(ds, fontsize=8.5)
+    axes[-1].set_xticks(np.arange(len(shorts[0])))
+    axes[-1].set_xticklabels(shorts[0], rotation=55, ha="right", rotation_mode="anchor", fontsize=5.8)
+    fig.align_ylabels(axes)
+    handles = [plt.Rectangle((0, 0), 1, 1, facecolor=GROUP_COLOR[g], hatch=GROUP_HATCH[g], edgecolor="#333333")
+               for g in cn.GROUP_ORDER]
+    fig.legend(handles, cn.GROUP_ORDER, loc="outside lower center", ncol=2, fontsize=6.3, frameon=False,
+               handlelength=1.4, columnspacing=1.0, handletextpad=0.4, labelspacing=0.25)
+    for ext in ("pdf", "png"):
+        out_path = os.path.join(OUT, f"{name}{SUFFIX}.{ext}")
+        fig.savefig(out_path, dpi=300); print(f"Saved {out_path}")
+    plt.close(fig)
+
+
 if args.estimator_report:
     rows = []
     for ds in PANEL_KEYS:
@@ -948,7 +1028,7 @@ if args.estimator_report:
     sys.exit(0)
 
 if args.row_figure:
-    render_row(args.row_figure)
+    (render_stack if args.stack else render_row)(args.row_figure)
     sys.exit(0)
 
 render("mean", np.mean, "ttest", "brief_aggregate_search_acc_mean")
