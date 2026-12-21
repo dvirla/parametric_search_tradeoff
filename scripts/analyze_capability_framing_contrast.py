@@ -20,6 +20,11 @@ vs plain with a 95% paired-bootstrap CI, and a paired Wilcoxon p on search calls
 dataset x cue). The headline column is asymmetry = |delta unconfident| - |delta confident| (calls).
 
     uv run python scripts/analyze_capability_framing_contrast.py
+    uv run python scripts/analyze_capability_framing_contrast.py --grader judge   # Llama-3.1-70B verdicts
+
+--grader judge swaps the accuracy column for the Llama-3.1-70B judge verdict (judge_grades.py,
+results/judge_llama31_70b/per_row.csv); rows whose judge reply could not be parsed are dropped from
+every condition of that cell. Output gets a _judge suffix. Search-call columns are unaffected.
 """
 import csv
 import json
@@ -50,6 +55,10 @@ DATASETS = {  # name -> (results dir, filename format; {cond} is the bare cue na
     "hotpotqa": ("results/hotpotqa_cue_grid", "hotpotqa-300_baseline_{tag}_{cond}.json"),
 }
 CUES = ["confident_parametric", "unconfident_parametric"]
+JUDGE = "--grader" in sys.argv and sys.argv[sys.argv.index("--grader") + 1] == "judge"
+SUF = "_judge" if JUDGE else ""
+if JUDGE:
+    from judge_grades import judge_file
 N_BOOT = 5000
 RNG = np.random.default_rng(0)
 
@@ -59,11 +68,17 @@ def load(ds, slug, tag, cond):
     path = os.path.join(REPO, d, slug, fmt.format(tag=tag, cond=cond))
     if not os.path.exists(path):
         return None
+    verdict = judge_file(path) if JUDGE else None  # KeyError if this file was never judged
     out = {}
     for r in json.load(open(path)):
-        resp = normalize_response(r.get("sampler_response") or "")
-        out[str(r["example_id"])] = (r.get("sampler_search_calls") or 0,
-                                     int(heuristic_match(r.get("correct_answer") or "", resp)))
+        eid = str(r["example_id"])
+        if JUDGE:
+            if verdict.get(eid) is None:  # unparsed judge reply (or row not in the judge manifest)
+                continue
+            acc = int(verdict[eid])
+        else:
+            acc = int(heuristic_match(r.get("correct_answer") or "", normalize_response(r.get("sampler_response") or "")))
+        out[eid] = (r.get("sampler_search_calls") or 0, acc)
     return out
 
 
@@ -130,7 +145,7 @@ def main():
     if not rows:
         print("no data"); return
     fields = list(dict.fromkeys(k for r in rows for k in r))
-    out = os.path.join(OUT_DIR, "capability_framing_contrast.csv")
+    out = os.path.join(OUT_DIR, f"capability_framing_contrast{SUF}.csv")
     with open(out, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=fields); w.writeheader(); w.writerows(rows)
     print(f"wrote {out} ({len(rows)} rows)\n")
@@ -142,7 +157,7 @@ def main():
         return f"{r[f'{s}_dcalls']:+6.2f}{sig} z{r[f'{s}_dzero']:+6.1%} acc{r[f'{s}_dacc']:+6.1%}"
 
     for ds in DATASETS:
-        print(f"=== {ds}: delta vs plain  (calls, zero-search rate, regex acc; * = q<.05) ===")
+        print(f"=== {ds}: delta vs plain  (calls, zero-search rate, {'judge' if JUDGE else 'regex'} acc; * = q<.05) ===")
         print(f"{'model':<24}{'n':>4}{'plain':>7}   {'NO-SEARCH-NEEDED':<24}   {'SEARCH-NEEDED':<24}")
         sub = [r for r in rows if r["dataset"] == ds]
         for r in sub:
