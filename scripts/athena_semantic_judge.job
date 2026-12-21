@@ -14,8 +14,8 @@
 # scripts/semantic_judge_build_manifest.py. 2h_2g QOS (much higher priority than 24h_1g); the runner is
 # resumable, so chain follow-ups with --dependency=afterany:<jobid> until the shard is done.
 #   SHARD   manifest shard index (results/semantic_judge_llama31_70b/manifest_<SHARD>.jsonl)
-#   JUDGE   ollama tag (default llama3.1:70b; Q4 ~42 GB + KV for 8 x 16k -> H200 / RTX PRO 6000)
-# Prompts are <= ~6k tokens, so OLLAMA_CONTEXT_LENGTH=16384 never truncates.
+#   JUDGE   ollama tag (default llama3.1:70b; Q4 ~42 GB + KV for 8 x 8k (all layers on GPU; 16k spilled 3 layers to CPU on a 98 GB card) -> H200 / RTX PRO 6000)
+# Prompts are <= ~6k tokens, so OLLAMA_CONTEXT_LENGTH=8192 never truncates (max prompt 18.9k chars).
 SHARD="${SHARD:?set SHARD}"
 JUDGE="${JUDGE:-llama3.1:70b}"
 D=results/semantic_judge_llama31_70b
@@ -35,7 +35,7 @@ srun apptainer exec --nv \
        PORT=\$((11500 + SLURM_JOB_ID % 4000))
        export OLLAMA_HOST=127.0.0.1:\$PORT
        export OLLAMA_BASE_URL=http://127.0.0.1:\$PORT/v1
-       OLLAMA_NUM_PARALLEL=8 OLLAMA_CONTEXT_LENGTH=16384 ollama serve > /workspace/$D/ollama_\${SLURM_JOB_ID}.log 2>&1 &
+       OLLAMA_NUM_PARALLEL=8 OLLAMA_CONTEXT_LENGTH=8192 ollama serve > /workspace/$D/ollama_\${SLURM_JOB_ID}.log 2>&1 &
        for i in \$(seq 1 90); do curl -s 127.0.0.1:\$PORT/api/version >/dev/null 2>&1 && break; sleep 2; done
        ollama show '$JUDGE' >/dev/null 2>&1 || { echo 'judge model missing -- refusing to pull'; exit 1; }
        uv run python scripts/semantic_judge_run.py --model '$JUDGE' \
