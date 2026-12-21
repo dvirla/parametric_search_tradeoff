@@ -9,6 +9,13 @@ Unlike cluster_all, a failed or malformed reply is NOT silently replaced by all-
 (which would read as maximal entropy): it is written with cluster_ids=null and an `error`, so the
 comparison can drop it and report the failure rate.
 
+--mode schema (use this for llama3.1): the SAME prompt goes to ollama's native /api/chat with
+the AnswerClustering JSON schema as `format`, i.e. grammar-constrained decoding, temperature 1.
+llama3.1:70b's free-form tool calling is unreliable for this task (24% failures in --mode tool:
+the call emitted as plain text, the list sent as a string "[0, 1]", or the wrong length), and each
+failure burns up to 9 retried calls. Constrained decoding changes only how the answer is encoded,
+not what is asked.
+
 Resumable: uids already in --out are skipped.
 
     OLLAMA_BASE_URL=http://127.0.0.1:11630/v1 python scripts/semantic_judge_run.py \
@@ -21,6 +28,8 @@ import json
 import os
 import sys
 import time
+
+import httpx
 
 REPO = os.environ.get("REPO_ROOT", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["REPO_ROOT"] = REPO
@@ -43,8 +52,23 @@ async def main_async(a):
                 pass
     todo = [r for r in rows if r["uid"] not in done]
     print(f"{len(rows)} prompts, {len(done)} done, {len(todo)} to cluster with {a.model} -> {a.out}", flush=True)
-    clusterer = BaseAgent(provider_name="ollama", model_name=a.model, output_type=AnswerClustering,
-                          agent_name="semantic_judge_rerun")
+    if a.mode == "tool":
+        clusterer = BaseAgent(provider_name="ollama", model_name=a.model, output_type=AnswerClustering,
+                              agent_name="semantic_judge_rerun")
+    else:
+        base = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1").rstrip("/")
+        base = base[:-3] if base.endswith("/v1") else base
+        http = httpx.AsyncClient(timeout=600)
+        schema = AnswerClustering.model_json_schema()
+
+    async def cluster(prompt):
+        if a.mode == "tool":
+            return list((await clusterer.arun(prompt)).output.cluster_ids)
+        r = await http.post(f"{base}/api/chat", json={
+            "model": a.model, "messages": [{"role": "user", "content": prompt}], "stream": False,
+            "format": schema, "options": {"temperature": 1.0, "num_ctx": a.num_ctx}})
+        r.raise_for_status()
+        return list(AnswerClustering.model_validate_json(r.json()["message"]["content"]).cluster_ids)
     sem = asyncio.Semaphore(a.workers)
     lock = asyncio.Lock()
     fh = open(a.out, "a")
@@ -56,8 +80,7 @@ async def main_async(a):
             cids, err = None, None
             for attempt in range(3):
                 try:
-                    resp = await clusterer.arun(r["prompt"])
-                    cids = list(resp.output.cluster_ids)
+                    cids = await cluster(r["prompt"])
                     err = None if len(cids) == r["n"] else f"bad_length:{len(cids)}"
                     if err is None:
                         break
@@ -67,7 +90,7 @@ async def main_async(a):
                 if attempt < 2:
                     await asyncio.sleep(2 ** attempt)
         async with lock:
-            fh.write(json.dumps({"uid": r["uid"], "judge": a.model, "cluster_ids": cids, "error": err}) + "\n")
+            fh.write(json.dumps({"uid": r["uid"], "judge": a.model, "mode": a.mode, "cluster_ids": cids, "error": err}) + "\n")
             fh.flush()
             n_done += 1
             n_fail += cids is None
@@ -87,6 +110,10 @@ def main():
     ap.add_argument("--model", default="llama3.1:70b")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--mode", choices=["tool", "schema"], default="tool",
+                    help="tool: pydantic-ai tool call, exactly like the paper's gpt-oss run. "
+                         "schema: native /api/chat with the JSON schema as `format` (see docstring)")
+    ap.add_argument("--num_ctx", type=int, default=8192, help="schema mode only")
     asyncio.run(main_async(ap.parse_args()))
 
 

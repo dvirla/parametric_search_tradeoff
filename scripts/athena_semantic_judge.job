@@ -38,7 +38,7 @@ srun apptainer exec --nv \
        OLLAMA_NUM_PARALLEL=8 OLLAMA_CONTEXT_LENGTH=8192 ollama serve > /workspace/$D/ollama_\${SLURM_JOB_ID}.log 2>&1 &
        for i in \$(seq 1 90); do curl -s 127.0.0.1:\$PORT/api/version >/dev/null 2>&1 && break; sleep 2; done
        ollama show '$JUDGE' >/dev/null 2>&1 || { echo 'judge model missing -- refusing to pull'; exit 1; }
-       uv run python scripts/semantic_judge_run.py --model '$JUDGE' \
+       uv run python scripts/semantic_judge_run.py --mode schema --model '$JUDGE' \
          --manifest $D/manifest_${SHARD}.jsonl --out $D/clusters_${SHARD}.jsonl --workers 8
        echo \"=== SEMJUDGE_JOB_DONE shard=$SHARD \$(date -Is) ===\"
      "
