@@ -23,6 +23,8 @@ Writes N shards for parallel judge jobs.
     # Grade a later-added source only (existing shards untouched) -> manifest_<name>.jsonl:
     uv run python scripts/judge_build_manifest.py --only no_search_plain --name no_search_plain
     uv run python scripts/judge_build_manifest.py --only medqa_toolfix_rerun --name medqa_toolfix_rerun
+    # Grade only files whose basename matches a regex, split into N shards -> manifest_<name><k>.jsonl:
+    uv run python scripts/judge_build_manifest.py --match '_unconfident_parametric\.json$' --name unconfident_parametric --shards 2
 """
 import argparse
 import glob
@@ -107,7 +109,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shards", type=int, default=4)
     ap.add_argument("--only", default=None, help="restrict to one results/ subdir")
-    ap.add_argument("--name", default=None, help="with --only: write a single manifest_<name>.jsonl")
+    ap.add_argument("--name", default=None, help="write manifest_<name>.jsonl (or manifest_<name><k>.jsonl "
+                    "with --shards > 1) instead of the main manifest_shard<k> files")
+    ap.add_argument("--match", default=None, help="keep only source files whose basename matches this regex")
     a = ap.parse_args()
     opts = {}
     with open(os.path.join(REPO, "data/medqa_500.jsonl")) as fh:
@@ -118,6 +122,8 @@ def main():
     special = {"no_search_plain": no_search_plain, "live_web": live_web}
     for ds, f, doc in (special[a.only]() if a.only in special else sources()):
         if a.only and a.only not in special and os.path.relpath(f, REPO).split("/")[1] != a.only:
+            continue
+        if a.match and not re.search(a.match, os.path.basename(f)):
             continue
         try:
             data = json.load(open(f))
@@ -148,13 +154,14 @@ def main():
     assert len({r["uid"] for r in rows}) == len(rows), "duplicate uids"
     os.makedirs(OUT_DIR, exist_ok=True)
     rows.sort(key=lambda r: r["uid"])
-    if a.name:
+    if a.name and a.shards <= 1:
         with open(os.path.join(OUT_DIR, f"manifest_{a.name}.jsonl"), "w") as fh:
             for r in rows:
                 fh.write(json.dumps(r) + "\n")
         a.shards = 0
+    stem = a.name or "shard"
     for k in range(a.shards):
-        with open(os.path.join(OUT_DIR, f"manifest_shard{k}.jsonl"), "w") as fh:
+        with open(os.path.join(OUT_DIR, f"manifest_{stem}{k}.jsonl"), "w") as fh:
             for r in rows[k::a.shards]:  # interleave so shards have similar dataset/length mix
                 fh.write(json.dumps(r) + "\n")
     for (ds, src), n in sorted(per_src.items()):
