@@ -78,10 +78,16 @@ ap.add_argument("--estimator-report", action="store_true",
                 help="print ONLY the mean-vs-median disagreement table over the total-search-call bars "
                      "(all loaded datasets x all framings, rerun excluded): sign flip or |gap| > 10pp "
                      "of relative search change. Source of the paper's estimator-robustness appendix table.")
+ap.add_argument("--extra-cues", default="",
+                help="comma-separated cues to add as bars right after NO-SEARCH-NEEDED, e.g. "
+                     "unconfident_parametric (SEARCH-NEEDED; 9 open models only, Gemini bars NaN). "
+                     "Opt-in: it enlarges the BH-FDR family, so the paper's stars can shift; "
+                     "always render it into its own --output-dir.")
 ap.add_argument("--output-dir", default=None,
                 help="where the figures/tables land (default results/cue_briefing)")
 args = ap.parse_args()
 EXCLUDE = [m.strip() for m in args.exclude_models.split(",") if m.strip()]
+EXTRA_CUES = [c.strip() for c in args.extra_cues.split(",") if c.strip()]
 
 ROOT = "/home/dvirla/projects/parametric_search_tradeoff"
 OUT = args.output_dir or os.path.join(ROOT, "results", "cue_briefing")
@@ -452,6 +458,11 @@ def get_conditions(ds):
         (base_ph, "searchmulti"),
     ]
     conds.sort(key=lambda c: cn.sort_key(*c))
+    # --extra-cues: not in cn.CUE_ORDER (they would sort last), so slot them in right after
+    # NO-SEARCH-NEEDED, their capability-framing partner.
+    at = next(i for i, c in enumerate(conds) if c[1] == "confident_parametric") + 1
+    for j, cue in enumerate(EXTRA_CUES):
+        conds.insert(at + j, (base_ph, cue))
     return base_ph, conds
 
 
@@ -688,6 +699,15 @@ for panel in PANELS:
     DATA[key] = dict(labels=labels, keys=keys, colors=colors, groups=groups, base_ph=base_ph,
                       search=search_arrs, acc=acc_arrs,
                       zero_search=zero_search_arrs, depth=depth_arrs, corr=corr_arrs)
+
+# Per-model values behind every bar (all metrics), so the numbers in the figures can be quoted
+# without reading them off the plot. Stars are not stored: they depend on each figure's BH family.
+pd.DataFrame([dict(panel=k, bar=lab, cue_key=ck, metric=met, model=m, value=v)
+              for k in PANEL_KEYS
+              for met in ("search", "acc", "zero_search", "depth")
+              for lab, ck, arr in zip(DATA[k]["labels"], DATA[k]["keys"], DATA[k][met])
+              for m, v in zip(next(p["models"] for p in PANELS if p["key"] == k), arr)]
+             ).to_csv(os.path.join(OUT, f"bar_values_{'_'.join(PANEL_KEYS)}{SUFFIX}.csv"), index=False)
 
 N_BARS = len(DATA[PANEL_KEYS[0]]["labels"])  # 10 (noise floor + 9 cues)
 
