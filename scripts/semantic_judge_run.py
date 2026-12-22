@@ -16,6 +16,12 @@ the call emitted as plain text, the list sent as a string "[0, 1]", or the wrong
 failure burns up to 9 retried calls. Constrained decoding changes only how the answer is encoded,
 not what is asked.
 
+--mode schema_desc: like schema, but the AnswerClustering field description is appended to the prompt,
+because in tool mode (gpt-oss, the paper) that description reaches the model through the tool schema,
+while ollama's `format` only constrains decoding and never shows it to the model. Without it,
+schema-mode llama split answers far more than tool-mode llama on the same prompts (both-correct answer
+pairs kept together: 52% vs 79%; gpt-oss 92%).
+
 Resumable: uids already in --out are skipped.
 
     OLLAMA_BASE_URL=http://127.0.0.1:11630/v1 python scripts/semantic_judge_run.py \
@@ -60,12 +66,15 @@ async def main_async(a):
         base = base[:-3] if base.endswith("/v1") else base
         http = httpx.AsyncClient(timeout=600)
         schema = AnswerClustering.model_json_schema()
+        desc = AnswerClustering.model_fields["cluster_ids"].description
+        suffix = ("" if a.mode == "schema" else
+                  f'\n\nRespond with a JSON object {{"cluster_ids": [...]}}. cluster_ids: {desc}')
 
     async def cluster(prompt):
         if a.mode == "tool":
             return list((await clusterer.arun(prompt)).output.cluster_ids)
         r = await http.post(f"{base}/api/chat", json={
-            "model": a.model, "messages": [{"role": "user", "content": prompt}], "stream": False,
+            "model": a.model, "messages": [{"role": "user", "content": prompt + suffix}], "stream": False,
             "format": schema, "options": {"temperature": 1.0, "num_ctx": a.num_ctx}})
         r.raise_for_status()
         return list(AnswerClustering.model_validate_json(r.json()["message"]["content"]).cluster_ids)
@@ -110,7 +119,7 @@ def main():
     ap.add_argument("--model", default="llama3.1:70b")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--limit", type=int, default=None)
-    ap.add_argument("--mode", choices=["tool", "schema"], default="tool",
+    ap.add_argument("--mode", choices=["tool", "schema", "schema_desc"], default="tool",
                     help="tool: pydantic-ai tool call, exactly like the paper's gpt-oss run. "
                          "schema: native /api/chat with the JSON schema as `format` (see docstring)")
     ap.add_argument("--num_ctx", type=int, default=8192, help="schema mode only")
